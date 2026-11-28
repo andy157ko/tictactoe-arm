@@ -1,0 +1,3 @@
+[submodule "ros2_ws/src/project_cameras"]
+	path = ros2_ws/src/project_cameras
+	url = https://github.com/MEMS-Intro-to-Robotics/project_cameras.git
