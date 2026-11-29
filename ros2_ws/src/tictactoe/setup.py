@@ -24,6 +24,7 @@ setup(
             "camera_relay = tictactoe.camera_relay:main",
             "table_scene = tictactoe.table_scene:main",
             "reach_test = tictactoe.reach_test:main",
+            "board_detector = tictactoe.board_detector:main",
         ],
     },
 )

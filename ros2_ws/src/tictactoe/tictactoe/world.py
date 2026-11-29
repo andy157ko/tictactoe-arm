@@ -35,11 +35,86 @@ BOARD_THICKNESS = 0.003
 BOARD_TOP_Z = TABLE_TOP_Z + BOARD_THICKNESS   # the plane the pen draws on
 GRID_LINE_WIDTH = 0.004
 
-# Range for the board's random center (base_link) and yaw. Confirm these with
-# `ros2 run tictactoe reach_test` and shrink them if any cell is out of reach.
-BOARD_X_RANGE = (0.30, 0.42)
-BOARD_Y_RANGE = (-0.12, 0.12)
-BOARD_YAW_RANGE = (-math.radians(30.0), math.radians(30.0))
+X_HALF_SIZE = 0.018                  # an X spans 3.6 cm of a 6 cm cell
+
+# --- Random board placement ----------------------------------------------------
+# The arm's reach is roughly a ring around its base, not a box. In the first reach
+# test, pen-down worked at every point up to 0.49 m from the base (0.43, +-0.23)
+# and failed at 0.53 m and beyond. A board pose is accepted when every X it could
+# need lies in the ring REACH_MIN_RADIUS..REACH_MAX_RADIUS and within
+# REACH_MAX_ANGLE of straight ahead, and the whole board is on the table, clear of
+# the arm's mounting plate. Check the ring with `ros2 run tictactoe reach_test`.
+REACH_MIN_RADIUS = 0.20
+REACH_MAX_RADIUS = 0.47
+REACH_MAX_ANGLE = math.radians(45.0)
+BOARD_YAW_RANGE = (-math.radians(45.0), math.radians(45.0))   # a square repeats every 90 degrees
+TABLE_EDGE_MARGIN = 0.02             # keep the board this far inside the table's edges
+PLATE_MARGIN = 0.02                  # and this far from the mounting plate
+
+
+def _rotate(local_x, local_y, yaw):
+    """A board-frame offset rotated by the board's yaw into base_link."""
+    return (math.cos(yaw) * local_x - math.sin(yaw) * local_y,
+            math.sin(yaw) * local_x + math.cos(yaw) * local_y)
+
+
+def board_corners(x, y, yaw):
+    """base_link (x, y) of the 4 board corners for a board centered at (x, y) with the given yaw."""
+    half = BOARD_SIZE / 2
+    corners = []
+    # The four combinations of +-half along the board's own axes
+    for local_x, local_y in ((half, half), (half, -half), (-half, -half), (-half, half)):
+        dx, dy = _rotate(local_x, local_y, yaw)
+        corners.append((x + dx, y + dy))
+    return corners
+
+
+def x_stroke_points(x, y, yaw):
+    """base_link (x, y) of the ends of every X stroke the arm could draw on this board."""
+    points = []
+    # Each cell's center, then the 4 ends of the X's two diagonals around it
+    for row in (-1, 0, 1):
+        for column in (-1, 0, 1):
+            for corner_x, corner_y in ((1, 1), (1, -1), (-1, -1), (-1, 1)):
+                dx, dy = _rotate(row * CELL_SIZE + corner_x * X_HALF_SIZE,
+                                 column * CELL_SIZE + corner_y * X_HALF_SIZE, yaw)
+                points.append((x + dx, y + dy))
+    return points
+
+
+def board_pose_ok(x, y, yaw):
+    """True if every X stroke is reachable and the board sits on the table, clear of the mounting plate."""
+    # Every stroke end must be inside the reachable ring
+    for px, py in x_stroke_points(x, y, yaw):
+        radius, angle = math.hypot(px, py), abs(math.atan2(py, px))
+        if not (REACH_MIN_RADIUS <= radius <= REACH_MAX_RADIUS and angle <= REACH_MAX_ANGLE):
+            return False
+    table = scene_boxes()["table"]
+    (table_size_x, table_size_y, _), (table_x, table_y, _) = table
+    plate_half = scene_boxes()["mount_plate"][0][0] / 2 + PLATE_MARGIN
+    # Every board corner must be on the table and outside the plate
+    for cx, cy in board_corners(x, y, yaw):
+        if abs(cx - table_x) > table_size_x / 2 - TABLE_EDGE_MARGIN:
+            return False
+        if abs(cy - table_y) > table_size_y / 2 - TABLE_EDGE_MARGIN:
+            return False
+        if abs(cx) < plate_half and abs(cy) < plate_half:
+            return False
+    return True
+
+
+def random_board_pose(rng, max_tries=10000):
+    """A random (x, y, yaw) that passes board_pose_ok: draw from the ring around the arm and keep the first that fits."""
+    # Rejection sampling: try random poses until one fits
+    for _ in range(max_tries):
+        # sqrt makes every area of the ring equally likely, not just every radius
+        radius = math.sqrt(rng.uniform(REACH_MIN_RADIUS ** 2, REACH_MAX_RADIUS ** 2))
+        angle = rng.uniform(-REACH_MAX_ANGLE, REACH_MAX_ANGLE)
+        yaw = rng.uniform(*BOARD_YAW_RANGE)
+        x, y = radius * math.cos(angle), radius * math.sin(angle)
+        if board_pose_ok(x, y, yaw):
+            return x, y, yaw
+    raise RuntimeError("No reachable board pose found; check the REACH_* limits in world.py")
 
 # --- Overhead camera ---------------------------------------------------------
 CAMERA_MODEL = "ttt_camera"

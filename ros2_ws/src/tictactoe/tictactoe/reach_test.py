@@ -1,13 +1,15 @@
-"""M0 check: where on the table can the arm draw with the marker pointing down?
+"""M0 check: can the arm draw everywhere the board can be placed, with the marker pointing down?
 
-For each point of a grid on the table, moves the marker tip above it, presses
-down, and lifts, then prints a map of which points worked. Use the map to set
-BOARD_X_RANGE and BOARD_Y_RANGE in world.py: every cell of the board must be
-reachable at every pose it can spawn in.
+The board is placed so that every X lies in a ring around the arm's base
+(world.REACH_MIN_RADIUS to REACH_MAX_RADIUS, within REACH_MAX_ANGLE of straight
+ahead). This test visits points across that ring: for each, it moves the marker
+tip above the point, presses down, and lifts, then prints a map of which points
+worked. If any point fails, shrink the REACH_* limits in world.py.
 
     ros2 run tictactoe reach_test
 """
 
+import math
 import sys
 from threading import Thread
 
@@ -18,13 +20,14 @@ from rclpy.node import Node
 from tictactoe.motion import (
     PEN_UP_Z, make_moveit2, move_tip_to, pen_down_at, pen_up_at, wait_for_moveit,
 )
+from tictactoe.world import REACH_MAX_ANGLE, REACH_MAX_RADIUS, REACH_MIN_RADIUS
 
-# The grid spans everywhere an X can be drawn with the default BOARD_*_RANGE:
-# board center range, plus a cell center's farthest offset at any yaw (0.085 m),
-# plus half an X (0.02 m).
-TEST_XS = (0.19, 0.27, 0.35, 0.43, 0.53)      # base_link x of the grid points (m)
-TEST_YS = (0.23, 0.12, 0.0, -0.12, -0.23)     # left (+y) to right (-y)
-READY_TIP = (0.34, 0.0, PEN_UP_Z + 0.10)          # tip above the middle of the board area
+RING_STEPS = 5
+# Radii from the inner to the outer edge of the ring, and angles from left (+y) to right (-y)
+TEST_RADII = [REACH_MIN_RADIUS + i * (REACH_MAX_RADIUS - REACH_MIN_RADIUS) / (RING_STEPS - 1)
+              for i in range(RING_STEPS)]
+TEST_ANGLES = [REACH_MAX_ANGLE - i * 2 * REACH_MAX_ANGLE / (RING_STEPS - 1) for i in range(RING_STEPS)]
+READY_TIP = (0.30, 0.0, PEN_UP_Z + 0.10)          # tip above the middle of the board area
 
 
 def try_point(moveit2, logger, x, y):
@@ -40,13 +43,13 @@ def try_point(moveit2, logger, x, y):
 
 
 def print_map(results):
-    """Print the results as a grid: rows are x (far from the arm at the top), columns are y."""
-    header = "   x \\ y  " + " ".join(f"{y:+.2f}" for y in TEST_YS)
+    """Print the results as a grid: rows are radii (farthest at the top), columns are angles (left to right)."""
+    header = "  radius \\ angle " + " ".join(f"{math.degrees(a):+6.1f}" for a in TEST_ANGLES)
     lines = ["", "Reach map (ok = pen down worked, -- = failed):", header]
-    # One row per x, farthest first, like looking at the table from behind the arm
-    for x in sorted(TEST_XS, reverse=True):
-        cells = " ".join("  ok " if results[(x, y)] else "  -- " for y in TEST_YS)
-        lines.append(f"   {x:.2f}   {cells}")
+    # One row per radius, farthest first, like looking at the table from behind the arm
+    for radius in reversed(TEST_RADII):
+        cells = " ".join("   ok " if results[(radius, a)] else "   -- " for a in TEST_ANGLES)
+        lines.append(f"   {radius:.3f} m      {cells}")
     print("\n".join(lines), flush=True)
 
 
@@ -66,10 +69,11 @@ def main():
         wait_for_moveit(node, logger)
         move_tip_to(moveit2, logger, READY_TIP, cartesian=False)
         results = {}
-        # Visit every grid point and record whether the pen could go down there
-        for x in TEST_XS:
-            for y in TEST_YS:
-                results[(x, y)] = try_point(moveit2, logger, x, y)
+        # Visit every ring point and record whether the pen could go down there
+        for radius in TEST_RADII:
+            for angle in TEST_ANGLES:
+                x, y = radius * math.cos(angle), radius * math.sin(angle)
+                results[(radius, angle)] = try_point(moveit2, logger, x, y)
         move_tip_to(moveit2, logger, READY_TIP, cartesian=False)
         print_map(results)
     except Exception as error:   # e.g. MoveIt not running or the ready pose unreachable

@@ -29,7 +29,9 @@ import tempfile
 from ament_index_python.packages import get_package_prefix
 from launch import LaunchDescription
 from launch.actions import (AppendEnvironmentVariable, DeclareLaunchArgument, ExecuteProcess,
-                            IncludeLaunchDescription, LogInfo, OpaqueFunction, TimerAction)
+                            IncludeLaunchDescription, LogInfo, OpaqueFunction, RegisterEventHandler,
+                            TimerAction)
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -68,13 +70,13 @@ def static_tf(name: str, parent: str, child: str, **pose: float) -> Node:
     )
 
 
-def controller_spawner(controller: str, inactive: bool = False) -> Node:
-    """Start one ros2_control controller, as the Kortex launch does."""
-    args = [controller, "-c", "/controller_manager"]
+def controller_spawner(controllers: list, inactive: bool = False) -> Node:
+    """Load (and unless inactive, start) ros2_control controllers, waiting up to 2 minutes for the controller manager."""
+    args = [*controllers, "-c", "/controller_manager", "--controller-manager-timeout", "120"]
     # Inactive controllers are loaded so they can be switched to later
     if inactive:
         args.append("--inactive")
-    return Node(package="controller_manager", executable="spawner", arguments=args)
+    return Node(package="controller_manager", executable="spawner", output="screen", arguments=args)
 
 
 def gazebo_and_arm(context) -> list:
@@ -106,6 +108,12 @@ def gazebo_and_arm(context) -> list:
     gazebo_window = IncludeLaunchDescription(gz_sim_launch, launch_arguments={
         "gz_args": " -g -v 3 --render-engine-gui ogre2",
     }.items())
+    spawn_arm = spawn(ROBOT_NAME, robot_description,
+                      ["-x", "0.0", "-y", "0.0", "-z", str(world.GAZEBO_BASE_HEIGHT)])
+    active_spawner = controller_spawner(
+        ["joint_state_broadcaster", "joint_trajectory_controller", "gen3_lite_2f_gripper_controller"])
+    inactive_spawner = controller_spawner(
+        ["twist_controller", "joint_group_velocity_controller"], inactive=True)
     return [
         LogInfo(msg=f"Removed {removed} Sensors plugin(s) from the robot description"),
         AppendEnvironmentVariable("GZ_SIM_RESOURCE_PATH",
@@ -116,13 +124,13 @@ def gazebo_and_arm(context) -> list:
              arguments=["/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"]),
         Node(package="robot_state_publisher", executable="robot_state_publisher", output="both",
              parameters=[{"robot_description": robot_description, "use_sim_time": True}]),
-        spawn(ROBOT_NAME, robot_description,
-              ["-x", "0.0", "-y", "0.0", "-z", str(world.GAZEBO_BASE_HEIGHT)]),
-        controller_spawner("joint_state_broadcaster"),
-        controller_spawner("joint_trajectory_controller"),
-        controller_spawner("twist_controller", inactive=True),
-        controller_spawner("joint_group_velocity_controller", inactive=True),
-        controller_spawner("gen3_lite_2f_gripper_controller"),
+        spawn_arm,
+        # Start the controllers only once the arm is in Gazebo (its controller
+        # manager lives in the arm's Gazebo plugin), one spawner at a time. The
+        # Kortex launch starts five spawners at once with no wait; on this VM that
+        # sometimes left them unconfigured, so nothing held the arm up and it fell.
+        RegisterEventHandler(OnProcessExit(target_action=spawn_arm, on_exit=[active_spawner])),
+        RegisterEventHandler(OnProcessExit(target_action=active_spawner, on_exit=[inactive_spawner])),
     ]
 
 
@@ -130,17 +138,17 @@ def board_actions(context) -> list:
     """Pick the board pose (random unless given), spawn the board there, and publish its true pose."""
     seed = LaunchConfiguration("seed").perform(context)
     # A fixed seed gives the same "random" board every launch, handy for debugging
-    if seed != "random":
-        random.seed(int(seed))
-
-    def pick(argument: str, value_range: tuple[float, float]) -> float:
-        """The launch argument's value, or a uniform random value in range when it is 'random'."""
-        value = LaunchConfiguration(argument).perform(context)
-        return random.uniform(*value_range) if value == "random" else float(value)
-
-    x = pick("board_x", world.BOARD_X_RANGE)
-    y = pick("board_y", world.BOARD_Y_RANGE)
-    yaw = pick("board_yaw", world.BOARD_YAW_RANGE)
+    rng = random.Random(None if seed == "random" else int(seed))
+    x, y, yaw = world.random_board_pose(rng)
+    given = {name: LaunchConfiguration(f"board_{name}").perform(context) for name in ("x", "y", "yaw")}
+    # Any pose value given on the command line replaces the random one
+    x = x if given["x"] == "random" else float(given["x"])
+    y = y if given["y"] == "random" else float(given["y"])
+    yaw = yaw if given["yaw"] == "random" else float(given["yaw"])
+    warnings = []
+    if not world.board_pose_ok(x, y, yaw):
+        warnings.append(LogInfo(msg="WARNING: this board pose is outside the reachable area; "
+                                    "the arm may not reach every cell."))
     table_top_world = world.TABLE_TOP_Z + world.GAZEBO_BASE_HEIGHT
     board = spawn(world.BOARD_MODEL, world.board_sdf(),
                   ["-x", str(x), "-y", str(y), "-z", str(table_top_world), "-Y", str(yaw)])
@@ -148,7 +156,7 @@ def board_actions(context) -> list:
                       x=x, y=y, z=world.BOARD_TOP_Z, yaw=yaw)
     message = (f"Board center at x={x:.3f} m, y={y:.3f} m, yaw={math.degrees(yaw):.1f} deg "
                f"in base_link (TF frame board_truth)")
-    return [LogInfo(msg=message), truth, TimerAction(period=6.0, actions=[board])]
+    return [LogInfo(msg=message), *warnings, truth, TimerAction(period=6.0, actions=[board])]
 
 
 def generate_launch_description() -> LaunchDescription:
