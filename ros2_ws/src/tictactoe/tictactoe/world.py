@@ -34,8 +34,24 @@ CELL_SIZE = BOARD_SIZE / 3
 BOARD_THICKNESS = 0.003
 BOARD_TOP_Z = TABLE_TOP_Z + BOARD_THICKNESS   # the plane the pen draws on
 GRID_LINE_WIDTH = 0.004
+BOARD_COLOR = "0.97 0.97 0.97 1"
+BOARD_EMISSIVE = "0.4 0.4 0.4 1"     # keeps the board white in shadow
 
 X_HALF_SIZE = 0.018                  # an X spans 3.6 cm of a 6 cm cell
+
+# --- Marks -------------------------------------------------------------------
+# Flat colored shapes on the board for the camera to read: a blue ring for the
+# player's O, two red bars for the robot's X. Each mark is its own model, under
+# 1 mm tall so it does not change the depth the camera measures on the board,
+# and partly emissive so it keeps its color in shadow.
+MARK_MODEL_PREFIX = "ttt_mark_"      # + the cell number: one mark per cell
+MARK_LINE_WIDTH = 0.006              # width of the ring and of the X's bars (about 4 pixels)
+MARK_LAYER = 0.0004                  # thickness of one layer of a mark
+O_RADIUS = 0.020                     # outer radius: a 4 cm ring in a 6 cm cell
+O_COLOR = "0.05 0.15 0.90 1"
+O_EMISSIVE = "0.0 0.05 0.40 1"
+X_COLOR = "0.90 0.05 0.05 1"
+X_EMISSIVE = "0.40 0.0 0.0 1"
 
 # --- Random board placement ----------------------------------------------------
 # The arm's reach is roughly a ring around its base, not a box. In the first reach
@@ -134,19 +150,32 @@ def scene_boxes() -> dict:
     return {name: box for name, box in planning_scene_boxes().items() if name != "whiteboard"}
 
 
-def _box(name: str, size, center, rgba: str, collide: bool = True,
-         emissive: str = "0 0 0 1") -> str:
-    """SDF for one box visual (and collision) centered at `center` in its model's frame."""
+def _shape(name: str, shape: str, center, rgba: str, collide: bool = True,
+           emissive: str = "0 0 0 1", yaw: float = 0.0) -> str:
+    """SDF for one visual (and collision) of the given shape, centered at `center` and turned by `yaw` in its model's frame."""
     x, y, z = center
-    sx, sy, sz = size
-    geometry = f"<geometry><box><size>{sx} {sy} {sz}</size></box></geometry>"
-    visual = (f"<visual name='{name}'><pose>{x} {y} {z} 0 0 0</pose>{geometry}"
+    pose = f"<pose>{x} {y} {z} 0 0 {yaw}</pose>"
+    geometry = f"<geometry>{shape}</geometry>"
+    visual = (f"<visual name='{name}'>{pose}{geometry}"
               f"<material><ambient>{rgba}</ambient><diffuse>{rgba}</diffuse>"
               f"<emissive>{emissive}</emissive></material></visual>")
     # Lines drawn on a surface have no collision, so they don't affect physics
     if not collide:
         return visual
-    return f"<collision name='{name}'><pose>{x} {y} {z} 0 0 0</pose>{geometry}</collision>{visual}"
+    return f"<collision name='{name}'>{pose}{geometry}</collision>{visual}"
+
+
+def _box(name: str, size, center, rgba: str, collide: bool = True,
+         emissive: str = "0 0 0 1", yaw: float = 0.0) -> str:
+    """SDF for one box visual (and collision) centered at `center` in its model's frame."""
+    sx, sy, sz = size
+    return _shape(name, f"<box><size>{sx} {sy} {sz}</size></box>", center, rgba, collide, emissive, yaw)
+
+
+def _disc(name: str, radius: float, thickness: float, center, rgba: str, emissive: str) -> str:
+    """SDF for one flat disc visual (no collision) centered at `center` in its model's frame."""
+    shape = f"<cylinder><radius>{radius}</radius><length>{thickness}</length></cylinder>"
+    return _shape(name, shape, center, rgba, collide=False, emissive=emissive)
 
 
 def _model_element(name: str, body: str) -> str:
@@ -180,7 +209,7 @@ def board_sdf() -> str:
     half_cell = CELL_SIZE / 2
     line_z = BOARD_THICKNESS + 0.00025      # lines sit just on top of the white surface
     parts = [_box("surface", (BOARD_SIZE, BOARD_SIZE, BOARD_THICKNESS),
-                  (0.0, 0.0, BOARD_THICKNESS / 2), "0.97 0.97 0.97 1", emissive="0.4 0.4 0.4 1")]
+                  (0.0, 0.0, BOARD_THICKNESS / 2), BOARD_COLOR, emissive=BOARD_EMISSIVE)]
     # Two lines along the board's x axis and two along its y axis, a cell apart
     for i, offset in enumerate((-half_cell, half_cell)):
         parts.append(_box(f"line_x{i}", (BOARD_SIZE, GRID_LINE_WIDTH, 0.0005),
@@ -188,6 +217,35 @@ def board_sdf() -> str:
         parts.append(_box(f"line_y{i}", (GRID_LINE_WIDTH, BOARD_SIZE, 0.0005),
                           (offset, 0.0, line_z), "0.02 0.02 0.02 1", collide=False))
     return _model(BOARD_MODEL, f"<link name='board'>{''.join(parts)}</link>")
+
+
+def mark_model_name(cell: int) -> str:
+    """The Gazebo model name of the mark in cell 0-8."""
+    return f"{MARK_MODEL_PREFIX}{cell}"
+
+
+def mark_sdf(mark: str, cell: int) -> str:
+    """An "O" or "X" for cell 0-8, in its own frame: origin at the cell's center on the board surface, z up.
+
+    Spawn it at the cell's center, at BOARD_TOP_Z, with the board's yaw. The X's
+    bars end at the same points as the arm's strokes (x_stroke_points).
+    """
+    if mark == "O":
+        # SDF has no ring shape: a blue disc with a smaller board-colored disc on top leaves a ring
+        parts = [
+            _disc("ring", O_RADIUS, MARK_LAYER, (0.0, 0.0, MARK_LAYER / 2), O_COLOR, O_EMISSIVE),
+            _disc("hole", O_RADIUS - MARK_LINE_WIDTH, MARK_LAYER, (0.0, 0.0, 1.5 * MARK_LAYER),
+                  BOARD_COLOR, BOARD_EMISSIVE),
+        ]
+    elif mark == "X":
+        # One bar along each diagonal of the square the X spans
+        length = 2 * math.sqrt(2) * X_HALF_SIZE
+        parts = [_box(f"stroke{i}", (length, MARK_LINE_WIDTH, MARK_LAYER), (0.0, 0.0, MARK_LAYER / 2),
+                      X_COLOR, collide=False, emissive=X_EMISSIVE, yaw=yaw)
+                 for i, yaw in enumerate((math.pi / 4, -math.pi / 4))]
+    else:
+        raise ValueError(f"mark must be 'O' or 'X', not {mark!r}")
+    return _model(mark_model_name(cell), f"<link name='mark'>{''.join(parts)}</link>")
 
 
 def _camera_links() -> str:
