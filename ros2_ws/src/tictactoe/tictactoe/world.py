@@ -85,6 +85,24 @@ def board_corners(x, y, yaw):
     return corners
 
 
+def wrap_quarter_turn(angle):
+    """An angle in [-45, 45) degrees (radians): a square board looks the same every 90 degrees."""
+    return (angle + math.pi / 4) % (math.pi / 2) - math.pi / 4
+
+
+def cell_center(x, y, yaw, cell):
+    """base_link (x, y) of the center of cell 0-8 on a board centered at (x, y) with the given yaw.
+
+    Cells are numbered as the detector numbers them (vision.py): row by row from
+    the far-left corner as seen from behind the arm, so cell 0 is far (+x) and
+    left (+y) and cell 8 is near and right.
+    """
+    row, column = divmod(cell, 3)
+    # Wrapping the yaw picks the board axis that points away from the arm as "far"
+    dx, dy = _rotate((1 - row) * CELL_SIZE, (1 - column) * CELL_SIZE, wrap_quarter_turn(yaw))
+    return x + dx, y + dy
+
+
 def x_stroke_points(x, y, yaw):
     """base_link (x, y) of the ends of every X stroke the arm could draw on this board."""
     points = []
