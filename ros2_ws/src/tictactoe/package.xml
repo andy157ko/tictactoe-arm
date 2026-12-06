@@ -27,6 +27,8 @@
   <exec_depend>whiteboard_setup</exec_depend>
   <exec_depend>project_cameras</exec_depend>
 
+  <test_depend>python3-pytest</test_depend>
+
   <export>
     <build_type>ament_python</build_type>
   </export>

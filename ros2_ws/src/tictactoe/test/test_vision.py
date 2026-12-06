@@ -1,6 +1,8 @@
 """Tests of vision.py on drawn camera images (synthetic.py). No ROS or Gazebo needed.
 
     cd ros2_ws/src/tictactoe && python3 -m pytest test
+
+Needs only NumPy, OpenCV, and pytest, so it also runs outside the container.
 """
 
 import math
