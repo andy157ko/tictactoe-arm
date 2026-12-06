@@ -12,7 +12,10 @@ Pipeline:
      corners (for drawing) and on base_link corners (for the arm).
   5. read_board(): what is in each cell. warp_board() straightens the board into
      a square top-down image; a cell is O if enough of its middle is blue, X if
-     enough is red, and empty otherwise.
+     enough is red, and empty otherwise. If something covers a cell (the arm),
+     there is no reading.
+  6. StableReading: a reading counts only once it has been the same several
+     times in a row.
 
 Cell numbers, seen from behind the arm (and in the camera image, whose top is +x):
 
@@ -47,9 +50,18 @@ MIN_MARK_FRACTION = 0.10     # a cell holds a mark when this much of its middle 
 
 EMPTY, O_MARK, X_MARK = ".", "O", "X"
 
+# Telling a clear cell from a covered one. A clear cell's middle is white board
+# and mark color only; anything else there (the arm, its shadow, the table) is
+# in the way.
+MAX_WHITE_SATURATION = 60    # the board is white: hardly any color,
+MIN_WHITE_VALUE = 120        # and bright, even in some shadow
+MAX_COVERED_FRACTION = 0.10  # a cell is covered when more than this much of its middle is something else
+STABLE_FRAMES = 3            # identical readings in a row before a reading counts
+
 # Locking the board: it does not move during a game, so its corners are fixed once they are known
 LOCK_FRAMES = 5              # detections in a row that must agree
 LOCK_TOLERANCE = 0.003       # how far a corner may be from the first of them (meters)
+SIDE_TOLERANCE = 0.01        # how far a side may be from the board's real size (meters)
 
 
 def find_board_quad(image_rgb, white_threshold=WHITE_THRESHOLD):
@@ -125,6 +137,12 @@ def board_yaw(ordered_corners_xy):
     return math.atan2(toward_far[1], toward_far[0])
 
 
+def side_lengths(corners_xy):
+    """Lengths of the 4 sides of a board from its corners, given in order around it."""
+    corners_xy = np.asarray(corners_xy, dtype=np.float64)[:, :2]
+    return np.linalg.norm(corners_xy - np.roll(corners_xy, -1, axis=0), axis=1)
+
+
 def match_corners(reference_xy, corners_xy):
     """For each reference corner, the index of the nearest of corners_xy; None unless they pair up one to one."""
     reference_xy = np.asarray(reference_xy, dtype=np.float64)[:, :2]
@@ -142,11 +160,16 @@ class BoardLock:
     next. Here the first detection decides the numbering; later detections are
     labeled by matching their corners to it. After LOCK_FRAMES detections in a
     row that agree, their average is kept and nothing changes it until reset().
+
+    side: the board's real side in meters. If given, a detection with any side
+    more than SIDE_TOLERANCE from it is not the board (or not all of it) and is
+    thrown away, and the count starts again.
     """
 
-    def __init__(self, frames=LOCK_FRAMES, tolerance=LOCK_TOLERANCE):
+    def __init__(self, frames=LOCK_FRAMES, tolerance=LOCK_TOLERANCE, side=None):
         self.frames = frames
         self.tolerance = tolerance
+        self.side = side
         self.reset()
 
     def reset(self):
@@ -170,6 +193,10 @@ class BoardLock:
             return True
         corners_base = np.asarray(corners_base, dtype=np.float64)
         corners_px = np.asarray(corners_px, dtype=np.float64)
+        # Not the board's size: something else that is white, or a board partly hidden
+        if self.side is not None and np.abs(side_lengths(corners_base) - self.side).max() > SIDE_TOLERANCE:
+            self._base, self._px = [], []
+            return False
         order = match_corners(self._base[0], corners_base) if self._base else None
         # A detection that does not sit on the first one starts the count again
         if order is None or np.linalg.norm(corners_base[order] - self._base[0], axis=1).max() > self.tolerance:
@@ -212,23 +239,50 @@ def warp_board(image_rgb, ordered_corners_px, cell_px=WARP_CELL_PX):
     return cv2.warpPerspective(image_rgb, cv2.getPerspectiveTransform(source, target), (side, side))
 
 
-def cell_color_fractions(board_rgb):
-    """For each cell of a straightened board image, the fraction of its middle that is (blue, red): a 9 x 2 array."""
-    hsv = cv2.cvtColor(board_rgb, cv2.COLOR_RGB2HSV)
-    hue, saturation, value = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    colored = (saturation >= MIN_SATURATION) & (value >= MIN_VALUE)
-    blue = colored & (hue >= O_HUE_RANGE[0]) & (hue <= O_HUE_RANGE[1])
-    red = colored & ((hue <= X_HUE_MARGIN) | (hue >= 180 - X_HUE_MARGIN))
-    cell_px = board_rgb.shape[0] // 3
+def _hue_masks(hsv):
+    """Which pixels of an HSV image have a blue hue, and which a red one (whatever their strength)."""
+    hue = hsv[..., 0]
+    blue = (hue >= O_HUE_RANGE[0]) & (hue <= O_HUE_RANGE[1])
+    red = (hue <= X_HUE_MARGIN) | (hue >= 180 - X_HUE_MARGIN)
+    return blue, red
+
+
+def _cell_fractions(mask):
+    """For each cell of a straightened board, the fraction of its middle where `mask` is set: 9 numbers."""
+    cell_px = mask.shape[0] // 3
     margin = int(round(CELL_MARGIN * cell_px))
-    fractions = np.zeros((9, 2))
-    # Count the colored pixels in the middle of each cell
+    fractions = np.zeros(9)
+    # The middle of each cell, leaving out CELL_MARGIN along every side
     for cell in range(9):
         row, column = divmod(cell, 3)
         rows = slice(row * cell_px + margin, (row + 1) * cell_px - margin)
         columns = slice(column * cell_px + margin, (column + 1) * cell_px - margin)
-        fractions[cell] = blue[rows, columns].mean(), red[rows, columns].mean()
+        fractions[cell] = mask[rows, columns].mean()
     return fractions
+
+
+def cell_color_fractions(board_rgb):
+    """For each cell of a straightened board image, the fraction of its middle that is (blue, red): a 9 x 2 array."""
+    hsv = cv2.cvtColor(board_rgb, cv2.COLOR_RGB2HSV)
+    blue, red = _hue_masks(hsv)
+    colored = (hsv[..., 1] >= MIN_SATURATION) & (hsv[..., 2] >= MIN_VALUE)
+    return np.stack([_cell_fractions(colored & blue), _cell_fractions(colored & red)], axis=1)
+
+
+def cell_covered_fractions(board_rgb):
+    """For each cell of a straightened board image, the fraction of its middle that is neither board nor mark: 9 numbers."""
+    hsv = cv2.cvtColor(board_rgb, cv2.COLOR_RGB2HSV)
+    blue, red = _hue_masks(hsv)
+    pale = hsv[..., 1] <= MAX_WHITE_SATURATION
+    # Pale pixels must be bright (the white board); colored ones must be a mark's blue or red
+    explained = (pale & (hsv[..., 2] >= MIN_WHITE_VALUE)) | (~pale & (blue | red))
+    return _cell_fractions(~explained)
+
+
+def covered_cells(board_rgb):
+    """The cells of a straightened board image that something is covering."""
+    return [cell for cell, fraction in enumerate(cell_covered_fractions(board_rgb))
+            if fraction > MAX_COVERED_FRACTION]
 
 
 def classify_cells(fractions):
@@ -244,8 +298,40 @@ def classify_cells(fractions):
 
 
 def read_board(image_rgb, ordered_corners_px):
-    """What is in each cell of the board in the image: 9 characters, such as 'XO..X...O'."""
-    return classify_cells(cell_color_fractions(warp_board(image_rgb, ordered_corners_px)))
+    """What is in each cell of the board in the image: 9 characters, such as 'XO..X...O'.
+
+    None if any cell is covered, since the board cannot be read with the arm over it.
+    """
+    board_rgb = warp_board(image_rgb, ordered_corners_px)
+    if covered_cells(board_rgb):
+        return None
+    return classify_cells(cell_color_fractions(board_rgb))
+
+
+class StableReading:
+    """Passes on a reading of the board only once it has been the same `frames` times in a row.
+
+    A single odd image (a mark that is still appearing, the arm passing) never
+    becomes the board's state. `board` holds the last reading that passed.
+    """
+
+    def __init__(self, frames=STABLE_FRAMES):
+        self.frames = frames
+        self.board = None
+        self._candidate, self._count = None, 0
+
+    def add(self, reading):
+        """Take one result of read_board() (None for no reading). Returns `board`, the last stable reading."""
+        # No reading breaks the run; a different reading starts a new one
+        if reading is None:
+            self._candidate, self._count = None, 0
+        elif reading == self._candidate:
+            self._count += 1
+        else:
+            self._candidate, self._count = reading, 1
+        if self._count >= self.frames:
+            self.board = self._candidate
+        return self.board
 
 
 def draw_board(image_rgb, ordered_corners_px):

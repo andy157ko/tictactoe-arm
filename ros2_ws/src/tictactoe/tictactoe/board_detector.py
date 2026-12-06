@@ -38,6 +38,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from tictactoe import vision
+from tictactoe.world import BOARD_SIZE
 
 BASE_LINK = "base_link"
 TRUTH_FRAME = "board_truth"
@@ -83,7 +84,7 @@ class BoardDetector(Node):
         self.corners_pub = self.create_publisher(PoseArray, "/board/corners", LATCHED)
         self.markers_pub = self.create_publisher(MarkerArray, "/board/markers", LATCHED)
         self.debug_pub = self.create_publisher(Image, "/board/debug_image", 1)
-        self.lock = vision.BoardLock()
+        self.lock = vision.BoardLock(side=BOARD_SIZE)
         self.create_service(Trigger, "/board/relock", self.on_relock)
         self.create_timer(1.0, self.detect)
 
@@ -118,6 +119,9 @@ class BoardDetector(Node):
             return False
         if self.lock.add(corners_base, quad_px):
             self.get_logger().info("Board locked.")
+        elif self.lock.count == 0:
+            self.get_logger().warn("Found something white that is not the board's size. Is the arm over the board?",
+                                   throttle_duration_sec=5.0)
         else:
             self.get_logger().info(f"Finding the board: {self.lock.count} of {self.lock.frames} detections agree.")
         return self.lock.locked

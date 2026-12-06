@@ -5,6 +5,7 @@
 
 import math
 
+import cv2
 import numpy as np
 import pytest
 
@@ -181,3 +182,77 @@ def test_locked_corners_read_the_board(pose):
     assert abs(vision.wrap_quarter_turn(vision.board_yaw(lock.corners_base) - pose[2])) < math.radians(1.0)
     marks = "XO.OX.O.X"
     assert vision.read_board(synthetic.render(*pose, marks), lock.corners_px) == marks
+
+
+ARM_RGB = (40, 40, 45)           # the arm is dark gray
+
+
+def draw_arm(image, tip_px, width_px=40):
+    """A copy of the image with a dark bar from the bottom edge (where the arm's base is) up to tip_px."""
+    out = image.copy()
+    u, v = (int(round(c)) for c in tip_px)
+    cv2.line(out, (synthetic.IMAGE_WIDTH // 2, synthetic.IMAGE_HEIGHT - 1), (u, v), ARM_RGB, width_px)
+    return out
+
+
+@pytest.mark.parametrize("pose", POSES)
+@pytest.mark.parametrize("cell", [0, 4, 8])
+def test_no_reading_with_the_arm_over_a_cell(pose, cell):
+    marks = "XO.OX.O.X"
+    image = synthetic.render(*pose, marks)
+    corners = detected_corners_px(image)
+    blocked = draw_arm(image, synthetic.cell_center_px(*pose, cell))
+    assert cell in vision.covered_cells(vision.warp_board(blocked, corners))
+    assert vision.read_board(blocked, corners) is None
+    assert vision.read_board(image, corners) == marks              # and the same board is read once the arm is gone
+
+
+@pytest.mark.parametrize("pose", POSES)
+def test_no_cell_is_covered_on_a_clear_board(pose):
+    image = synthetic.render(*pose, "XOXOXOOXO")
+    assert vision.covered_cells(vision.warp_board(image, detected_corners_px(image))) == []
+
+
+def test_the_table_is_not_read_as_a_board():
+    """Corners that are not on the board (it moved after it was locked) give no reading."""
+    image = synthetic.render(0.30, 0.0, 0.0, "XOXOXOOXO")
+    elsewhere = synthetic.board_corners_px(0.34, 0.20, 0.0)
+    assert vision.read_board(image, elsewhere) is None
+
+
+def test_lock_rejects_a_board_of_the_wrong_size():
+    lock = vision.BoardLock(frames=2, side=synthetic.BOARD_SIZE)
+    corners, pixels = board_detection(0.30, 0.0, 0.3)
+    center = corners.mean(axis=0)
+    lock.add(corners, pixels)
+    assert lock.count == 1
+    # A blob two thirds of the board's size (part of the board hidden) is thrown away and the count starts again
+    lock.add(center + (corners - center) * 2 / 3, pixels)
+    assert lock.count == 0 and not lock.locked
+    lock.add(corners, pixels)
+    lock.add(corners, pixels)
+    assert lock.locked
+
+
+def test_lock_accepts_the_detected_size_of_a_real_board():
+    """The corners found in an image are a millimeter or two inside the true ones; that must still pass."""
+    lock = vision.BoardLock(frames=1, side=synthetic.BOARD_SIZE)
+    quad_px = vision.find_board_quad(synthetic.render(*POSES[1]))
+    assert lock.add(synthetic.to_base(quad_px), quad_px)
+
+
+def test_a_reading_counts_after_three_in_a_row():
+    stable = vision.StableReading(frames=3)
+    assert stable.add("....O....") is None
+    assert stable.add("....O....") is None
+    assert stable.add("....O....") == "....O...."
+    # One odd reading, or none, changes nothing
+    assert stable.add("X...O....") == "....O...."
+    assert stable.add(None) == "....O...."
+    # A new reading must itself be seen three times in a row, and an interruption starts its count again
+    assert stable.add("X...O....") == "....O...."
+    assert stable.add("X...O....") == "....O...."
+    assert stable.add(None) == "....O...."
+    assert stable.add("X...O....") == "....O...."
+    assert stable.add("X...O....") == "....O...."
+    assert stable.add("X...O....") == "X...O...."
