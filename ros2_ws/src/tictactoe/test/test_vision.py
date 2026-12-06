@@ -256,3 +256,16 @@ def test_a_reading_counts_after_three_in_a_row():
     assert stable.add("X...O....") == "....O...."
     assert stable.add("X...O....") == "....O...."
     assert stable.add("X...O....") == "X...O...."
+
+
+def test_debug_image_shows_the_reading():
+    pose, marks = POSES[1], "XO.OX.O.X"
+    image = synthetic.render(*pose, marks)
+    corners = detected_corners_px(image)
+    plain = vision.draw_board(image, corners)
+    with_reading = vision.draw_board(image, corners, marks)
+    covered = vision.draw_board(image, corners, None)
+    # Same size as the camera image, the camera image is left alone, and each kind of reading changes the picture
+    assert plain.shape == with_reading.shape == covered.shape == image.shape
+    assert np.array_equal(image, synthetic.render(*pose, marks))
+    assert not np.array_equal(plain, with_reading) and not np.array_equal(plain, covered)

@@ -334,8 +334,13 @@ class StableReading:
         return self.board
 
 
-def draw_board(image_rgb, ordered_corners_px):
-    """A copy of the image with the detected outline and the cell numbers drawn on it."""
+def draw_board(image_rgb, ordered_corners_px, reading=""):
+    """A copy of the image with the detected outline and the cell numbers drawn on it.
+
+    reading: what read_board() returned for this image, to show it as well. Each
+    cell read as a mark gets a box in the mark's color, and the three rows of
+    the board are written in the top-left corner ("covered" for None, no reading).
+    """
     out = np.ascontiguousarray(image_rgb.copy())
     outline = np.round(np.asarray(ordered_corners_px)).astype(np.int32).reshape(-1, 1, 2)
     cv2.polylines(out, [outline], isClosed=True, color=(0, 200, 0), thickness=2)
@@ -344,4 +349,19 @@ def draw_board(image_rgb, ordered_corners_px):
         u, v = cell_center(ordered_corners_px, cell)
         cv2.putText(out, str(cell), (int(u) - 6, int(v) + 6), cv2.FONT_HERSHEY_SIMPLEX,
                     0.6, (220, 0, 0), 2, cv2.LINE_AA)
+    if reading == "":
+        return out
+    rows = ["covered"] if reading is None else [reading[0:3], reading[3:6], reading[6:9]]
+    for i, row in enumerate(rows):
+        cv2.putText(out, row, (10, 28 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2, cv2.LINE_AA)
+    # Box the part of each marked cell that was looked at
+    for cell, mark in enumerate(reading or ""):
+        if mark == EMPTY:
+            continue
+        row, column = divmod(cell, 3)
+        box = [board_point(ordered_corners_px, (column + across) / 3, (row + down) / 3)
+               for across, down in ((CELL_MARGIN, CELL_MARGIN), (1 - CELL_MARGIN, CELL_MARGIN),
+                                    (1 - CELL_MARGIN, 1 - CELL_MARGIN), (CELL_MARGIN, 1 - CELL_MARGIN))]
+        color = (0, 0, 255) if mark == O_MARK else (255, 0, 0)
+        cv2.polylines(out, [np.round(box).astype(np.int32).reshape(-1, 1, 2)], isClosed=True, color=color, thickness=1)
     return out

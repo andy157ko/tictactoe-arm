@@ -16,7 +16,12 @@ Published:
     /board/cells          geometry_msgs/PoseArray   cell 0-8 centers on the board surface, in base_link
     /board/corners        geometry_msgs/PoseArray   far-left, far-right, near-right, near-left
     /board/markers        visualization_msgs/MarkerArray   cell numbers and outline for RViz
-    /board/debug_image    sensor_msgs/Image         camera image with the outline and cell numbers
+    /board/state          std_msgs/String           what is in cells 0-8: 9 characters of X, O, and '.' (empty)
+    /board/debug_image    sensor_msgs/Image         camera image with the outline, cell numbers, and what was read
+
+The state is read from the colors in each cell (vision.read_board). It is
+published once the same reading has been seen three times in a row, and is left
+unchanged while something (the arm) covers part of the board.
 
 It also compares the result with the board's true pose (TF frame board_truth,
 published by sim.launch.py) and logs the error, as a check of the detection.
@@ -33,6 +38,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
@@ -84,13 +90,16 @@ class BoardDetector(Node):
         self.corners_pub = self.create_publisher(PoseArray, "/board/corners", LATCHED)
         self.markers_pub = self.create_publisher(MarkerArray, "/board/markers", LATCHED)
         self.debug_pub = self.create_publisher(Image, "/board/debug_image", 1)
+        self.state_pub = self.create_publisher(String, "/board/state", LATCHED)
         self.lock = vision.BoardLock(side=BOARD_SIZE)
+        self.reading = vision.StableReading()
         self.create_service(Trigger, "/board/relock", self.on_relock)
         self.create_timer(1.0, self.detect)
 
     def on_relock(self, request, response):
         """Forget the locked board and find it again from the next images."""
         self.lock.reset()
+        self.reading = vision.StableReading()
         response.success = True
         response.message = "Looking for the board again."
         self.get_logger().info(response.message)
@@ -147,12 +156,27 @@ class BoardDetector(Node):
         self.publish_poses(self.cells_pub, cells, yaw, stamp)
         self.publish_poses(self.corners_pub, ordered_base, yaw, stamp)
         self.publish_markers(ordered_base, cells, stamp)
-        self.debug_pub.publish(array_to_image(vision.draw_board(image, ordered_px), stamp,
+        reading = self.read_state(image, ordered_px)
+        self.debug_pub.publish(array_to_image(vision.draw_board(image, ordered_px, reading), stamp,
                                               "camera_color_optical_frame"))
         self.get_logger().info(
             f"Board: center ({center[0]:.3f}, {center[1]:.3f}, {center[2]:.3f}) m, "
             f"yaw {math.degrees(yaw):.1f} deg, side {side:.3f} m{self.truth_error(center, yaw)}",
             throttle_duration_sec=5.0)
+
+    def read_state(self, image, ordered_px):
+        """Read the cells, publish the board's state once the reading is stable, and return this image's reading."""
+        reading = vision.read_board(image, ordered_px)
+        if reading is None:
+            self.get_logger().warn("Cannot read the board: something covers part of it.", throttle_duration_sec=5.0)
+        previous = self.reading.board
+        board = self.reading.add(reading)
+        # Nothing to publish until the first stable reading
+        if board is not None:
+            self.state_pub.publish(String(data=board))
+            if board != previous:
+                self.get_logger().info(f"Board state: {board[0:3]} / {board[3:6]} / {board[6:9]}")
+        return reading
 
     def truth_error(self, center, yaw):
         """Text with the distance and yaw error from the board_truth frame, or '' if it is not available."""
