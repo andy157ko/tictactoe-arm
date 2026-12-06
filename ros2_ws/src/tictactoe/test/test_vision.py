@@ -64,6 +64,47 @@ def test_cells_are_numbered_from_the_far_left(pose):
         assert np.linalg.norm(vision.cell_center(corners[order], cell) - truth) < CELL_TOLERANCE_M
 
 
+def detected_corners_px(image):
+    """The board's pixel corners in far-left, far-right, near-right, near-left order, as board_detector gets them."""
+    quad_px = vision.find_board_quad(image)
+    order, _ = vision.order_corners(synthetic.to_base(quad_px))
+    return quad_px[order]
+
+
+@pytest.mark.parametrize("pose", POSES)
+@pytest.mark.parametrize("marks", MARKED + [".........", "O........", "........X", ".X.O.O.X."])
+def test_reads_the_board(pose, marks):
+    image = synthetic.render(*pose, marks)
+    assert vision.read_board(image, detected_corners_px(image)) == marks
+
+
+@pytest.mark.parametrize("pose", POSES)
+def test_reads_the_board_with_corners_off_by_two_pixels(pose):
+    """A small error in the board's corners does not change what is read."""
+    marks = "XO.OX.O.X"
+    image = synthetic.render(*pose, marks)
+    corners = detected_corners_px(image)
+    # Push every corner 2 pixels outward, then 2 pixels inward
+    for shift in (2.0, -2.0):
+        shifted = corners + shift * np.sign(corners - corners.mean(axis=0))
+        assert vision.read_board(image, shifted) == marks
+
+
+@pytest.mark.parametrize("brightness", [0.6, 0.8])
+def test_reads_the_board_in_shadow(brightness):
+    """Marks keep their hue in a darker image, so they are still read (given the board's corners)."""
+    pose, marks = POSES[1], "XOXOXOOXO"
+    image = synthetic.render(*pose, marks)
+    corners = detected_corners_px(image)
+    darker = (image * brightness).astype(np.uint8)
+    assert vision.read_board(darker, corners) == marks
+
+
+def test_a_cell_takes_the_color_it_has_more_of():
+    assert vision.classify_cells([(0.0, 0.0), (0.3, 0.0), (0.0, 0.3), (0.05, 0.05), (0.2, 0.3)] + [(0.0, 0.0)] * 4) \
+        == ".OX.X...."
+
+
 def test_no_board_in_view():
     """A board off the edge of the image is not reported."""
     assert vision.find_board_quad(synthetic.render(2.0, 0.0, 0.0)) is None

@@ -10,6 +10,9 @@ Pipeline:
   4. board_point() / cell_center(): any point on the board by bilinear
      interpolation between the 4 corners. The same function works on pixel
      corners (for drawing) and on base_link corners (for the arm).
+  5. read_board(): what is in each cell. warp_board() straightens the board into
+     a square top-down image; a cell is O if enough of its middle is blue, X if
+     enough is red, and empty otherwise.
 
 Cell numbers, seen from behind the arm (and in the camera image, whose top is +x):
 
@@ -32,6 +35,17 @@ MAX_ASPECT_ERROR = 0.25      # |width - height| / max(width, height) for a squar
 CORNER_INSET = 0.9           # sample depth this fraction of the way to each corner, not on the edge
 
 FAR_LEFT, FAR_RIGHT, NEAR_RIGHT, NEAR_LEFT = range(4)
+
+# Reading the cells. Hues are OpenCV's (0-179): red is near 0 and 179, blue near 110.
+WARP_CELL_PX = 60            # side of one cell in the straightened board image: 1 pixel per mm
+CELL_MARGIN = 0.15           # part of a cell ignored along each side: the grid lines and any corner error
+MIN_SATURATION = 110         # a mark's color is strong; the board, the lines, and the table are not
+MIN_VALUE = 80               # and not dark
+O_HUE_RANGE = (90, 135)      # blue
+X_HUE_MARGIN = 12            # red: within this of hue 0, on either side
+MIN_MARK_FRACTION = 0.10     # a cell holds a mark when this much of its middle has the mark's color
+
+EMPTY, O_MARK, X_MARK = ".", "O", "X"
 
 
 def find_board_quad(image_rgb, white_threshold=WHITE_THRESHOLD):
@@ -115,6 +129,54 @@ def cell_center(ordered_corners, cell):
     """Center of cell 0-8 (row-major from far-left, see the module docstring)."""
     row, column = divmod(cell, 3)
     return board_point(ordered_corners, (column + 0.5) / 3, (row + 0.5) / 3)
+
+
+def warp_board(image_rgb, ordered_corners_px, cell_px=WARP_CELL_PX):
+    """The board straightened into a square RGB image, 3 * cell_px on a side.
+
+    ordered_corners_px: far-left, far-right, near-right, near-left in the image.
+    The far-left corner goes to the top left, so cell 0 is the top-left cell.
+    """
+    side = 3 * cell_px
+    source = np.asarray(ordered_corners_px, dtype=np.float32)
+    target = np.array([[0, 0], [side, 0], [side, side], [0, side]], dtype=np.float32)
+    return cv2.warpPerspective(image_rgb, cv2.getPerspectiveTransform(source, target), (side, side))
+
+
+def cell_color_fractions(board_rgb):
+    """For each cell of a straightened board image, the fraction of its middle that is (blue, red): a 9 x 2 array."""
+    hsv = cv2.cvtColor(board_rgb, cv2.COLOR_RGB2HSV)
+    hue, saturation, value = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    colored = (saturation >= MIN_SATURATION) & (value >= MIN_VALUE)
+    blue = colored & (hue >= O_HUE_RANGE[0]) & (hue <= O_HUE_RANGE[1])
+    red = colored & ((hue <= X_HUE_MARGIN) | (hue >= 180 - X_HUE_MARGIN))
+    cell_px = board_rgb.shape[0] // 3
+    margin = int(round(CELL_MARGIN * cell_px))
+    fractions = np.zeros((9, 2))
+    # Count the colored pixels in the middle of each cell
+    for cell in range(9):
+        row, column = divmod(cell, 3)
+        rows = slice(row * cell_px + margin, (row + 1) * cell_px - margin)
+        columns = slice(column * cell_px + margin, (column + 1) * cell_px - margin)
+        fractions[cell] = blue[rows, columns].mean(), red[rows, columns].mean()
+    return fractions
+
+
+def classify_cells(fractions):
+    """The board as 9 characters for cells 0-8: 'O', 'X', or '.' for empty, from cell_color_fractions()."""
+    board = ""
+    # A cell takes the color it has more of, if that is enough to be a mark
+    for blue, red in fractions:
+        if max(blue, red) < MIN_MARK_FRACTION:
+            board += EMPTY
+        else:
+            board += O_MARK if blue > red else X_MARK
+    return board
+
+
+def read_board(image_rgb, ordered_corners_px):
+    """What is in each cell of the board in the image: 9 characters, such as 'XO..X...O'."""
+    return classify_cells(cell_color_fractions(warp_board(image_rgb, ordered_corners_px)))
 
 
 def draw_board(image_rgb, ordered_corners_px):
