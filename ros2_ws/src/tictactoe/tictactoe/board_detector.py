@@ -4,7 +4,14 @@
 
 Once a second: find the board's corners in the color image (vision.find_board_quad),
 turn them into base_link points with the depth image (project_cameras Camera),
-label them as seen from behind the arm, and publish:
+and label them as seen from behind the arm. The board does not move during a
+game, so after a few detections that agree the corners are locked
+(vision.BoardLock): the cell numbers cannot change, and the arm moving over the
+board later does not disturb them. To find the board again:
+
+    ros2 service call /board/relock std_srvs/srv/Trigger
+
+Published:
 
     /board/cells          geometry_msgs/PoseArray   cell 0-8 centers on the board surface, in base_link
     /board/corners        geometry_msgs/PoseArray   far-left, far-right, near-right, near-left
@@ -26,6 +33,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import Image
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -75,7 +83,17 @@ class BoardDetector(Node):
         self.corners_pub = self.create_publisher(PoseArray, "/board/corners", LATCHED)
         self.markers_pub = self.create_publisher(MarkerArray, "/board/markers", LATCHED)
         self.debug_pub = self.create_publisher(Image, "/board/debug_image", 1)
+        self.lock = vision.BoardLock()
+        self.create_service(Trigger, "/board/relock", self.on_relock)
         self.create_timer(1.0, self.detect)
+
+    def on_relock(self, request, response):
+        """Forget the locked board and find it again from the next images."""
+        self.lock.reset()
+        response.success = True
+        response.message = "Looking for the board again."
+        self.get_logger().info(response.message)
+        return response
 
     def corners_in_base(self, corners_px):
         """base_link (x, y, z) of the 4 pixel corners, using depth just inside each corner; None if any is missing."""
@@ -88,25 +106,35 @@ class BoardDetector(Node):
             points.append(point)
         return vision.outset_corners(points)
 
+    def find_board(self, image):
+        """Add one detection of the board to the lock. True once the board is locked."""
+        quad_px = vision.find_board_quad(image)
+        if quad_px is None:
+            self.get_logger().warn("No board in the camera image.", throttle_duration_sec=5.0)
+            return False
+        corners_base = self.corners_in_base(quad_px)
+        if corners_base is None:
+            self.get_logger().warn("No depth or transform at the board corners.", throttle_duration_sec=5.0)
+            return False
+        if self.lock.add(corners_base, quad_px):
+            self.get_logger().info("Board locked.")
+        else:
+            self.get_logger().info(f"Finding the board: {self.lock.count} of {self.lock.frames} detections agree.")
+        return self.lock.locked
+
     def detect(self):
-        """Find the board, publish its cells and corners, and log the error against board_truth."""
+        """Find the board until it is locked, then publish its cells and corners and log the error against board_truth."""
         image = self.camera.image
         # Nothing to do until the first color and depth images arrive
         if image is None or self.camera.depth is None:
             self.get_logger().info("Waiting for camera images...", throttle_duration_sec=5.0)
             return
-        quad_px = vision.find_board_quad(image)
-        if quad_px is None:
-            self.get_logger().warn("No board in the camera image.", throttle_duration_sec=5.0)
-            return
-        corners_base = self.corners_in_base(quad_px)
-        if corners_base is None:
-            self.get_logger().warn("No depth or transform at the board corners.", throttle_duration_sec=5.0)
+        if not self.lock.locked and not self.find_board(image):
             return
 
-        order, yaw = vision.order_corners(corners_base)
-        ordered_base = corners_base[order]
-        ordered_px = quad_px[order]
+        ordered_base = self.lock.corners_base
+        ordered_px = self.lock.corners_px
+        yaw = vision.board_yaw(ordered_base)
         cells = [vision.cell_center(ordered_base, cell) for cell in range(9)]
         center = ordered_base.mean(axis=0)
         side = np.mean([np.linalg.norm(ordered_base[i] - ordered_base[(i + 1) % 4]) for i in range(4)])

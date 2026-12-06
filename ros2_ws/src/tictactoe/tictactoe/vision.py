@@ -47,6 +47,10 @@ MIN_MARK_FRACTION = 0.10     # a cell holds a mark when this much of its middle 
 
 EMPTY, O_MARK, X_MARK = ".", "O", "X"
 
+# Locking the board: it does not move during a game, so its corners are fixed once they are known
+LOCK_FRAMES = 5              # detections in a row that must agree
+LOCK_TOLERANCE = 0.003       # how far a corner may be from the first of them (meters)
+
 
 def find_board_quad(image_rgb, white_threshold=WHITE_THRESHOLD):
     """Pixel corners (4 x 2, around the rectangle) of the board in an RGB image, or None if not found."""
@@ -112,6 +116,71 @@ def order_corners(corners_xy):
         int(np.argmax(-local_x + local_y)),   # near-left: -x, +y
     ]
     return order, yaw
+
+
+def board_yaw(ordered_corners_xy):
+    """Yaw of a board from its ordered corners: the direction from its near side to its far side."""
+    far_left, far_right, near_right, near_left = np.asarray(ordered_corners_xy, dtype=np.float64)[:, :2]
+    toward_far = (far_left + far_right) - (near_left + near_right)
+    return math.atan2(toward_far[1], toward_far[0])
+
+
+def match_corners(reference_xy, corners_xy):
+    """For each reference corner, the index of the nearest of corners_xy; None unless they pair up one to one."""
+    reference_xy = np.asarray(reference_xy, dtype=np.float64)[:, :2]
+    corners_xy = np.asarray(corners_xy, dtype=np.float64)[:, :2]
+    distances = np.linalg.norm(reference_xy[:, None, :] - corners_xy[None, :, :], axis=2)
+    order = [int(i) for i in distances.argmin(axis=1)]
+    return order if sorted(order) == [0, 1, 2, 3] else None
+
+
+class BoardLock:
+    """Fixes the board's corners, and so its cell numbers, for the whole game.
+
+    order_corners() numbers the cells from the board's yaw, so a board turned
+    close to 45 degrees could be numbered differently from one image to the
+    next. Here the first detection decides the numbering; later detections are
+    labeled by matching their corners to it. After LOCK_FRAMES detections in a
+    row that agree, their average is kept and nothing changes it until reset().
+    """
+
+    def __init__(self, frames=LOCK_FRAMES, tolerance=LOCK_TOLERANCE):
+        self.frames = frames
+        self.tolerance = tolerance
+        self.reset()
+
+    def reset(self):
+        """Forget the board, to find it again."""
+        self._base, self._px = [], []
+        self.corners_base = None     # far-left, far-right, near-right, near-left in base_link, once locked
+        self.corners_px = None       # the same corners in the image
+
+    @property
+    def locked(self):
+        return self.corners_base is not None
+
+    @property
+    def count(self):
+        """How many agreeing detections have been collected so far."""
+        return len(self._base)
+
+    def add(self, corners_base, corners_px):
+        """Take one detection (corners in find_board_quad's order, in base_link and in pixels). True once locked."""
+        if self.locked:
+            return True
+        corners_base = np.asarray(corners_base, dtype=np.float64)
+        corners_px = np.asarray(corners_px, dtype=np.float64)
+        order = match_corners(self._base[0], corners_base) if self._base else None
+        # A detection that does not sit on the first one starts the count again
+        if order is None or np.linalg.norm(corners_base[order] - self._base[0], axis=1).max() > self.tolerance:
+            order, _ = order_corners(corners_base)
+            self._base, self._px = [], []
+        self._base.append(corners_base[order])
+        self._px.append(corners_px[order])
+        if len(self._base) >= self.frames:
+            self.corners_base = np.mean(self._base, axis=0)
+            self.corners_px = np.mean(self._px, axis=0)
+        return self.locked
 
 
 def board_point(ordered_corners, across, down):

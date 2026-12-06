@@ -108,3 +108,76 @@ def test_a_cell_takes_the_color_it_has_more_of():
 def test_no_board_in_view():
     """A board off the edge of the image is not reported."""
     assert vision.find_board_quad(synthetic.render(2.0, 0.0, 0.0)) is None
+
+
+def board_detection(x, y, yaw, start=0):
+    """Corners of a board as find_board_quad would give them: around the board, starting anywhere. (base_link, pixels)"""
+    half = synthetic.BOARD_SIZE / 2
+    local = np.roll([(half, half), (half, -half), (-half, -half), (-half, half)], start, axis=0)
+    corners = synthetic.board_to_base(local, x, y, yaw)
+    return corners, synthetic.to_pixels(corners)
+
+
+def test_lock_keeps_the_average_of_agreeing_detections():
+    lock = vision.BoardLock(frames=3)
+    # The same board seen three times, 1 mm apart, with its corners listed from a different start each time
+    for i, shift in enumerate((-0.001, 0.0, 0.001)):
+        assert not lock.locked
+        lock.add(*board_detection(0.30 + shift, 0.05, 0.2, start=i))
+    assert lock.locked
+    truth, truth_px = board_detection(0.30, 0.05, 0.2)
+    assert np.allclose(lock.corners_base, truth, atol=1e-9)        # far-left first: already in order
+    assert np.allclose(lock.corners_px, truth_px, atol=1e-6)
+    assert abs(vision.board_yaw(lock.corners_base) - 0.2) < 1e-9
+
+
+def test_lock_keeps_the_numbering_of_a_board_near_45_degrees():
+    """Either side of 45 degrees order_corners numbers the cells differently; the lock keeps the first numbering."""
+    below, above = math.radians(44.9), math.radians(45.1)
+    first, _ = vision.order_corners(board_detection(0.32, 0.0, below)[0])
+    second, _ = vision.order_corners(board_detection(0.32, 0.0, above)[0])
+    assert first != second
+    lock = vision.BoardLock(frames=4)
+    for yaw in (below, above, below, above):
+        lock.add(*board_detection(0.32, 0.0, yaw))
+    assert lock.locked
+    expected = board_detection(0.32, 0.0, math.radians(45.0))[0][first]
+    assert np.allclose(lock.corners_base, expected, atol=1e-9)
+
+
+def test_lock_starts_again_when_the_board_is_somewhere_else():
+    lock = vision.BoardLock(frames=3)
+    lock.add(*board_detection(0.30, 0.0, 0.0))
+    lock.add(*board_detection(0.30, 0.0, 0.0))
+    lock.add(*board_detection(0.35, 0.0, 0.0))          # moved 5 cm: not the same board position
+    assert not lock.locked and lock.count == 1
+    lock.add(*board_detection(0.35, 0.0, 0.0))
+    lock.add(*board_detection(0.35, 0.0, 0.0))
+    assert lock.locked
+    assert np.allclose(lock.corners_base.mean(axis=0), (0.35, 0.0))
+
+
+def test_lock_ignores_detections_once_locked_until_reset():
+    lock = vision.BoardLock(frames=1)
+    lock.add(*board_detection(0.30, 0.0, 0.0))
+    locked = lock.corners_base.copy()
+    lock.add(*board_detection(0.36, 0.1, 0.5))
+    assert np.array_equal(lock.corners_base, locked)
+    lock.reset()
+    assert not lock.locked and lock.count == 0
+    lock.add(*board_detection(0.36, 0.1, 0.5))
+    assert np.allclose(lock.corners_base.mean(axis=0), (0.36, 0.1))
+
+
+@pytest.mark.parametrize("pose", POSES)
+def test_locked_corners_read_the_board(pose):
+    """The whole path on images: lock the board while it is empty, then read marks with the locked corners."""
+    lock = vision.BoardLock()
+    empty = synthetic.render(*pose)
+    # Lock on the empty board, as at the start of a game
+    while not lock.locked:
+        quad_px = vision.find_board_quad(empty)
+        lock.add(synthetic.to_base(quad_px), quad_px)
+    assert abs(vision.wrap_quarter_turn(vision.board_yaw(lock.corners_base) - pose[2])) < math.radians(1.0)
+    marks = "XO.OX.O.X"
+    assert vision.read_board(synthetic.render(*pose, marks), lock.corners_px) == marks
