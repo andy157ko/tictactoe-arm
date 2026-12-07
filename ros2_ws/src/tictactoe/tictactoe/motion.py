@@ -7,7 +7,8 @@ are the same; what changed for a board lying flat on the table:
   - pen up / pen down move along z instead of x.
 
 draw_path() and draw_o() are new: they draw a mark on the board with the pen
-down, following the points from strokes.py.
+down, following the points from strokes.py. park() is new too: it takes the arm
+out of the camera's view so the board can be read.
 """
 
 import math
@@ -27,6 +28,11 @@ PEN_DOWN_QUAT = (1.0, 0.0, 0.0, 0.0)
 
 PEN_UP_Z = BOARD_TOP_Z + LIFT_HEIGHT
 PEN_DOWN_Z = BOARD_TOP_Z - PRESS_DEPTH
+
+# Every joint at zero: the arm straight up above its base, with the marker pointing
+# up. The camera's view starts a few centimeters in front of the base (see
+# world.camera_sees), so nothing of the arm is in the image.
+PARK_JOINTS = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 JOINT_NAMES = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 BASE_LINK = "base_link"
@@ -124,6 +130,17 @@ def draw_o(moveit2, logger, center_xy, on_segment=None):
     toward_base = math.atan2(-center_xy[1], -center_xy[0])
     points = strokes.circle_points(center_xy, O_DRAW_RADIUS, start_angle=toward_base)
     draw_path(moveit2, logger, points, on_segment)
+
+
+def park(moveit2, logger):
+    """Move the arm to PARK_JOINTS, out of the camera's view. Raises RuntimeError if the move fails."""
+    logger.info("[park] moving out of the camera's view")
+    trajectory = moveit2.plan(joint_positions=list(PARK_JOINTS))
+    if trajectory is None:
+        raise RuntimeError("Planning failed for the park pose")
+    moveit2.execute(trajectory)
+    if not moveit2.wait_until_executed():
+        raise RuntimeError("Execution failed for the park pose")
 
 
 def wait_for_moveit(node, logger, timeout_s=30.0):

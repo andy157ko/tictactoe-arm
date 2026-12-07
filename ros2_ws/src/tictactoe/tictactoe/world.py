@@ -166,6 +166,17 @@ CAMERA_HFOV = 1.047                  # 60 degrees
 CAMERA_RATE = 10                     # images per second
 
 
+def camera_sees(x, y, z):
+    """True if the base_link point (x, y, z) is inside the camera's field of view, so it could hide the board."""
+    below = CAMERA_Z - z                 # how far the point is under the lens
+    if below <= 0:
+        return False
+    # The image's width runs along y and its height along x
+    half_y = below * math.tan(CAMERA_HFOV / 2)
+    half_x = half_y * CAMERA_HEIGHT / CAMERA_WIDTH
+    return abs(x - CAMERA_X) <= half_x and abs(y - CAMERA_Y) <= half_y
+
+
 def scene_boxes() -> dict:
     """MoveIt collision boxes (id -> (size, center) in base_link): the midterm's, minus the whiteboard."""
     return {name: box for name, box in planning_scene_boxes().items() if name != "whiteboard"}

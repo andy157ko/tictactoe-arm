@@ -24,7 +24,12 @@ class FakeMoveIt:
         self.moves = []          # (tip x, tip y, tip z, cartesian)
         self.fail_at = fail_at
 
-    def plan(self, position, quat_xyzw, cartesian, cartesian_fraction_threshold):
+    def plan(self, position=None, quat_xyzw=None, cartesian=False, cartesian_fraction_threshold=0.0,
+             joint_positions=None):
+        # A move to joint angles, as park() asks for
+        if joint_positions is not None:
+            self.moves.append(tuple(joint_positions))
+            return None if len(self.moves) - 1 == self.fail_at else "trajectory"
         assert tuple(quat_xyzw) == motion.PEN_DOWN_QUAT          # the marker always points straight down
         assert cartesian_fraction_threshold == (1.0 if cartesian else 0.0)
         x, y, z = position
@@ -83,3 +88,15 @@ def test_no_ink_when_the_arm_cannot_get_there():
     with pytest.raises(RuntimeError):
         motion.draw_o(moveit2, LOGGER, CENTER, on_segment=lambda start, end: inked.append((start, end)))
     assert inked == [] and len(moveit2.moves) == 1
+
+
+def test_park_goes_to_the_park_joints():
+    moveit2 = FakeMoveIt()
+    motion.park(moveit2, LOGGER)
+    assert moveit2.moves == [motion.PARK_JOINTS]
+    assert len(motion.PARK_JOINTS) == len(motion.JOINT_NAMES)
+
+
+def test_park_reports_a_failed_move():
+    with pytest.raises(RuntimeError):
+        motion.park(FakeMoveIt(fail_at=0), LOGGER)

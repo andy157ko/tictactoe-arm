@@ -94,3 +94,19 @@ def test_the_arm_can_reach_every_o_it_might_draw():
             for px, py in strokes.circle_points(world.cell_center(x, y, yaw, cell), world.O_DRAW_RADIUS):
                 assert world.REACH_MIN_RADIUS - slack <= math.hypot(px, py) <= world.REACH_MAX_RADIUS + slack
                 assert abs(math.atan2(py, px)) <= world.REACH_MAX_ANGLE + slack / world.REACH_MIN_RADIUS
+
+
+def test_camera_sees_the_board_area_but_not_the_parked_arm():
+    # Every place the board can be is in view
+    rng = random.Random(4)
+    for _ in range(50):
+        x, y, _ = world.random_board_pose(rng)
+        assert world.camera_sees(x, y, world.BOARD_TOP_Z)
+    # Parked, the arm stands straight up above its base: a column about 5 cm
+    # around the base's axis, from the base (z = 0) to well above the camera
+    for z in np.arange(0.0, 1.3, 0.05):
+        for angle in np.arange(0.0, 2 * math.pi, math.pi / 8):
+            assert not world.camera_sees(0.05 * math.cos(angle), 0.05 * math.sin(angle), z)
+    # Nothing above the lens is in view
+    assert not world.camera_sees(world.CAMERA_X, world.CAMERA_Y, world.CAMERA_Z + 0.1)
+
