@@ -11,11 +11,11 @@ published by sim.launch.py), not from the detector's estimate: a person places a
 mark by looking at the board, so the detector is tested against marks it did not
 position itself.
 
-A cell that already holds a mark keeps it; use clear to start over.
+A cell that already holds a mark keeps it; use clear to start over. clear also
+removes the ink the arm has drawn.
 """
 
 import math
-import subprocess
 import sys
 import time
 
@@ -25,7 +25,7 @@ from rclpy.time import Time
 from rclpy.utilities import remove_ros_args
 from tf2_ros import Buffer, TransformListener
 
-from tictactoe import world
+from tictactoe import gazebo, world
 
 BASE_LINK = "base_link"
 TRUTH_FRAME = "board_truth"
@@ -51,30 +51,24 @@ def parse_args(args):
     raise ValueError(USAGE)
 
 
-def gz_service(service, request_type, request):
-    """Call one of the Gazebo world's services that reply with a Boolean. True if Gazebo accepted the request."""
-    result = subprocess.run(
-        ["gz", "service", "-s", f"/world/{world.WORLD_NAME}/{service}",
-         "--reqtype", f"gz.msgs.{request_type}", "--reptype", "gz.msgs.Boolean",
-         "--timeout", "2000", "--req", request],
-        capture_output=True, text=True)
-    return "true" in result.stdout
-
-
 def create_request(cell, mark, board_x, board_y, board_yaw):
-    """The gz.msgs.EntityFactory request (protobuf text) that spawns a mark on a cell of the board."""
+    """The Gazebo request that spawns a mark on a cell of the board (see gazebo.create_request)."""
     x, y = world.cell_center(board_x, board_y, board_yaw, cell)
-    z = world.BOARD_TOP_Z + world.GAZEBO_BASE_HEIGHT      # Gazebo's world frame is base_link raised
-    # The SDF uses only single quotes, so it can sit inside the request's double quotes
-    return (f'sdf: "{world.mark_sdf(mark, cell)}" '
-            f'name: "{world.mark_model_name(cell)}" allow_renaming: false '
-            f"pose: {{position: {{x: {x}, y: {y}, z: {z}}}, "
-            f"orientation: {{z: {math.sin(board_yaw / 2)}, w: {math.cos(board_yaw / 2)}}}}}")
+    return gazebo.create_request(world.mark_sdf(mark, cell), world.mark_model_name(cell), x, y, board_yaw)
 
 
 def remove_request(cell):
-    """The gz.msgs.Entity request (protobuf text) that removes the mark in a cell."""
-    return f'name: "{world.mark_model_name(cell)}" type: MODEL'
+    """The Gazebo request that removes the mark in a cell."""
+    return gazebo.remove_request(world.mark_model_name(cell))
+
+
+def models_to_clear():
+    """Names of the models `clear` removes: every mark and strip of ink in Gazebo."""
+    names = gazebo.marks_in_world()
+    # Without Gazebo's model list, at least the marks this node places can be named
+    if names is None:
+        names = [world.mark_model_name(cell) for cell in range(9)]
+    return names
 
 
 def board_truth_pose(node, timeout_s=5.0):
@@ -104,14 +98,14 @@ def main():
     exit_code = 0
     try:
         if moves is None:
-            # Removing a cell with no mark does nothing, so every cell can be asked
-            for cell in range(9):
-                gz_service("remove", "Entity", remove_request(cell))
+            for name in models_to_clear():
+                gazebo.remove_model(name)
             logger.info("Removed every mark from the board.")
         else:
             board_x, board_y, board_yaw = board_truth_pose(node)
             for cell, mark in moves:
-                if gz_service("create", "EntityFactory", create_request(cell, mark, board_x, board_y, board_yaw)):
+                if gazebo.gz_service("create", "EntityFactory",
+                                     create_request(cell, mark, board_x, board_y, board_yaw)):
                     logger.info(f"Placed {mark} in cell {cell}.")
                 else:
                     logger.error(f"Gazebo did not take the {mark} for cell {cell}.")

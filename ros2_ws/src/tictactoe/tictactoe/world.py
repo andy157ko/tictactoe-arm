@@ -53,6 +53,8 @@ O_COLOR = "0.05 0.15 0.90 1"
 O_EMISSIVE = "0.0 0.05 0.40 1"
 X_COLOR = "0.90 0.05 0.05 1"
 X_EMISSIVE = "0.40 0.0 0.0 1"
+MARK_COLORS = {"O": (O_COLOR, O_EMISSIVE), "X": (X_COLOR, X_EMISSIVE)}
+INK_MODEL_PREFIX = "ttt_ink_"        # + cell and strip number: the strips of ink the pen leaves as it draws
 
 # --- Random board placement ----------------------------------------------------
 # The arm's reach is roughly a ring around its base, not a box. In the first reach
@@ -236,6 +238,29 @@ def board_sdf() -> str:
         parts.append(_box(f"line_y{i}", (GRID_LINE_WIDTH, BOARD_SIZE, 0.0005),
                           (offset, 0.0, line_z), "0.02 0.02 0.02 1", collide=False))
     return _model(BOARD_MODEL, f"<link name='board'>{''.join(parts)}</link>")
+
+
+def ink_model_name(cell: int, strip: int) -> str:
+    """The Gazebo model name of one strip of ink in cell 0-8."""
+    return f"{INK_MODEL_PREFIX}{cell}_{strip}"
+
+
+def ink_sdf(mark: str, name: str, length: float) -> str:
+    """The ink one straight pen move leaves, in the color of an "O" or an "X": a strip with round ends.
+
+    In its own frame: origin at the middle of the move on the board surface, x
+    along the move, z up. The round ends (the pen's tip is round) join it to the
+    next strip without a gap, whatever the angle between them.
+    """
+    if mark not in MARK_COLORS:
+        raise ValueError(f"mark must be 'O' or 'X', not {mark!r}")
+    color, emissive = MARK_COLORS[mark]
+    center = (0.0, 0.0, MARK_LAYER / 2)
+    parts = [_box("strip", (length, MARK_LINE_WIDTH, MARK_LAYER), center, color, collide=False, emissive=emissive)]
+    # A disc of the line's width at each end of the strip
+    for i, end_x in enumerate((-length / 2, length / 2)):
+        parts.append(_disc(f"end{i}", MARK_LINE_WIDTH / 2, MARK_LAYER, (end_x, 0.0, MARK_LAYER / 2), color, emissive))
+    return _model(name, f"<link name='ink'>{''.join(parts)}</link>")
 
 
 def mark_model_name(cell: int) -> str:

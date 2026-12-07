@@ -49,3 +49,14 @@ def test_create_request():
 
 def test_remove_request():
     assert place_mark.remove_request(5) == 'name: "ttt_mark_5" type: MODEL'
+
+
+def test_clear_removes_marks_and_ink(monkeypatch):
+    monkeypatch.setattr(place_mark.gazebo, "marks_in_world", lambda: ["ttt_ink_0_0", "ttt_mark_4"])
+    assert place_mark.models_to_clear() == ["ttt_ink_0_0", "ttt_mark_4"]
+
+
+def test_clear_falls_back_to_the_nine_marks(monkeypatch):
+    """If Gazebo's model list cannot be read, the marks place_mark itself makes are still removed."""
+    monkeypatch.setattr(place_mark.gazebo, "marks_in_world", lambda: None)
+    assert place_mark.models_to_clear() == [f"ttt_mark_{cell}" for cell in range(9)]

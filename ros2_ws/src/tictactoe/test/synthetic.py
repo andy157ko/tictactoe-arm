@@ -93,10 +93,11 @@ def _rectangle(center, length, width, angle):
     return [center + along + across, center + along - across, center - along - across, center - along + across]
 
 
-def render(x, y, yaw, marks="........."):
+def render(x, y, yaw, marks=".........", ink=()):
     """RGB image of the board centered at base_link (x, y) with the given yaw.
 
     marks: 9 characters for cells 0-8, each 'X', 'O', or '.' for empty.
+    ink: strips the pen has drawn, each (start, end, rgb) with the ends in base_link (x, y).
     """
     yaw = wrap_quarter_turn(yaw)
     scale = SUPERSAMPLE
@@ -128,4 +129,9 @@ def render(x, y, yaw, marks="........."):
         elif mark == "X":
             for angle in (math.pi / 4, -math.pi / 4):
                 fill(_rectangle(center, 2 * math.sqrt(2) * X_HALF_SIZE, MARK_LINE_WIDTH, angle), X_RGB)
+    # Each strip of ink: a line of the pen's width with round ends, like world.ink_sdf
+    for start, end, color in ink:
+        (u0, v0), (u1, v1) = to_pixels([start, end]) * scale
+        cv2.line(image, (int(round(u0)), int(round(v0))), (int(round(u1)), int(round(v1))), color,
+                 int(round(MARK_LINE_WIDTH * FOCAL_PX / CAMERA_TO_BOARD * scale)), lineType=cv2.LINE_AA)
     return cv2.resize(image, (IMAGE_WIDTH, IMAGE_HEIGHT), interpolation=cv2.INTER_AREA)

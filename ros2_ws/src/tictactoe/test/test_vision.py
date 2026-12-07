@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import synthetic
-from tictactoe import vision
+from tictactoe import strokes, vision
 
 # Board poses (x, y, yaw) across the area the launch places the board in, including yaws close to +-45 degrees
 POSES = [
@@ -271,3 +271,41 @@ def test_debug_image_shows_the_reading():
     assert plain.shape == with_reading.shape == covered.shape == image.shape
     assert np.array_equal(image, synthetic.render(*pose, marks))
     assert not np.array_equal(plain, with_reading) and not np.array_equal(plain, covered)
+
+
+O_DRAW_RADIUS = synthetic.O_RADIUS - synthetic.MARK_LINE_WIDTH / 2     # world.O_DRAW_RADIUS
+
+
+def drawn_o(pose, cell, segments_drawn=strokes.CIRCLE_SEGMENTS):
+    """Ink strips for an O the arm drew in a cell (or only its first segments), for synthetic.render()."""
+    center = synthetic.board_to_base(synthetic.cell_local(cell), pose[0], pose[1], synthetic.wrap_quarter_turn(pose[2]))
+    points = strokes.circle_points(center, O_DRAW_RADIUS, start_angle=math.atan2(-center[1], -center[0]))
+    return [(start, end, synthetic.O_RGB) for start, end in list(zip(points, points[1:]))[:segments_drawn]]
+
+
+@pytest.mark.parametrize("pose", POSES)
+@pytest.mark.parametrize("cell", [0, 4, 5, 8])
+def test_an_o_drawn_by_the_arm_is_read_as_an_o(pose, cell):
+    """The ring of straight ink strips the arm leaves reads the same as the round O model."""
+    marks = "X.......X" if cell not in (0, 8) else "..X.X...."
+    image = synthetic.render(*pose, marks, ink=drawn_o(pose, cell))
+    expected = marks[:cell] + "O" + marks[cell + 1:]
+    assert vision.read_board(image, detected_corners_px(image)) == expected
+
+
+def test_a_drawn_o_looks_like_the_o_model_to_the_camera():
+    """Nearly the same amount of blue in the cell either way, so one threshold serves both."""
+    pose = POSES[0]
+    model = synthetic.render(*pose, "....O....")
+    drawn = synthetic.render(*pose, ink=drawn_o(pose, 4))
+    corners = detected_corners_px(model)
+    blue_model = vision.cell_color_fractions(vision.warp_board(model, corners))[4, 0]
+    blue_drawn = vision.cell_color_fractions(vision.warp_board(drawn, corners))[4, 0]
+    assert blue_drawn == pytest.approx(blue_model, abs=0.05)
+
+
+def test_the_board_is_still_found_with_a_drawn_o():
+    pose = POSES[2]
+    empty = vision.find_board_quad(synthetic.render(*pose))
+    drawn = vision.find_board_quad(synthetic.render(*pose, ink=drawn_o(pose, 0) + drawn_o(pose, 8)))
+    assert np.abs(np.sort(drawn, axis=0) - np.sort(empty, axis=0)).max() < 0.5
