@@ -27,6 +27,7 @@ setup(
             "reach_test = tictactoe.reach_test:main",
             "board_detector = tictactoe.board_detector:main",
             "place_mark = tictactoe.place_mark:main",
+            "player_move = tictactoe.player_move:main",
         ],
     },
 )
