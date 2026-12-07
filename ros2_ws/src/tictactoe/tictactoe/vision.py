@@ -56,6 +56,11 @@ EMPTY, O_MARK, X_MARK = ".", "O", "X"
 MAX_WHITE_SATURATION = 60    # the board is white: hardly any color,
 MIN_WHITE_VALUE = 120        # and bright, even in some shadow
 MAX_COVERED_FRACTION = 0.10  # a cell is covered when more than this much of its middle is something else
+# The arm is white like the board and its marker is blue like an O, so colors
+# alone cannot tell that it is in the way. The depth image can: the arm is well
+# above the board, and a mark is under 1 mm tall.
+MIN_HEIGHT_ABOVE_BOARD = 0.02  # anything this much nearer the camera than the board is over it (meters)
+MAX_ABOVE_FRACTION = 0.002   # the board is blocked when more than this much of it has something over it
 STABLE_FRAMES = 3            # identical readings in a row before a reading counts
 
 # Locking the board: it does not move during a game, so its corners are fixed once they are known
@@ -239,6 +244,30 @@ def warp_board(image_rgb, ordered_corners_px, cell_px=WARP_CELL_PX):
     return cv2.warpPerspective(image_rgb, cv2.getPerspectiveTransform(source, target), (side, side))
 
 
+def warp_depth(depth, ordered_corners_px, cell_px=WARP_CELL_PX):
+    """The depth image (meters) over the board, straightened like warp_board(). No value is blended with its neighbors."""
+    side = 3 * cell_px
+    source = np.asarray(ordered_corners_px, dtype=np.float32)
+    target = np.array([[0, 0], [side, 0], [side, side], [0, side]], dtype=np.float32)
+    return cv2.warpPerspective(np.asarray(depth, dtype=np.float32), cv2.getPerspectiveTransform(source, target),
+                               (side, side), flags=cv2.INTER_NEAREST, borderValue=float("nan"))
+
+
+def board_depth(depth, ordered_corners_px):
+    """How far the board's surface is from the camera (meters): the middle value over the board. None without depth."""
+    values = warp_depth(depth, ordered_corners_px)
+    values = values[np.isfinite(values)]
+    return float(np.median(values)) if values.size else None
+
+
+def fraction_above_board(depth, ordered_corners_px, surface_depth):
+    """The fraction of the board with something over it: nearer the camera than the board, or with no depth at all."""
+    values = warp_depth(depth, ordered_corners_px)
+    with np.errstate(invalid="ignore"):
+        above = ~np.isfinite(values) | (values < surface_depth - MIN_HEIGHT_ABOVE_BOARD)
+    return float(above.mean())
+
+
 def _hue_masks(hsv):
     """Which pixels of an HSV image have a blue hue, and which a red one (whatever their strength)."""
     hue = hsv[..., 0]
@@ -297,11 +326,17 @@ def classify_cells(fractions):
     return board
 
 
-def read_board(image_rgb, ordered_corners_px):
+def read_board(image_rgb, ordered_corners_px, depth=None, surface_depth=None):
     """What is in each cell of the board in the image: 9 characters, such as 'XO..X...O'.
 
     None if any cell is covered, since the board cannot be read with the arm over it.
+    depth and surface_depth (the depth image, and board_depth() of the clear
+    board) catch the arm itself, which the colors cannot; without them only the
+    colors are checked.
     """
+    if depth is not None and surface_depth is not None \
+            and fraction_above_board(depth, ordered_corners_px, surface_depth) > MAX_ABOVE_FRACTION:
+        return None
     board_rgb = warp_board(image_rgb, ordered_corners_px)
     if covered_cells(board_rgb):
         return None

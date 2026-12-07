@@ -21,7 +21,9 @@ Published:
 
 The state is read from the colors in each cell (vision.read_board). It is
 published once the same reading has been seen three times in a row, and is left
-unchanged while something (the arm) covers part of the board.
+unchanged while something (the arm) covers part of the board. The arm is white
+like the board, so it is caught with the depth image: anything nearer the
+camera than the board's surface is in the way.
 
 It also compares the result with the board's true pose (TF frame board_truth,
 published by sim.launch.py) and logs the error, as a check of the detection.
@@ -93,6 +95,7 @@ class BoardDetector(Node):
         self.state_pub = self.create_publisher(String, "/board/state", LATCHED)
         self.lock = vision.BoardLock(side=BOARD_SIZE)
         self.reading = vision.StableReading()
+        self.surface_depth = None    # how far the clear board is from the camera, measured when it is locked
         self.create_service(Trigger, "/board/relock", self.on_relock)
         self.create_timer(1.0, self.detect)
 
@@ -100,6 +103,7 @@ class BoardDetector(Node):
         """Forget the locked board and find it again from the next images."""
         self.lock.reset()
         self.reading = vision.StableReading()
+        self.surface_depth = None
         response.success = True
         response.message = "Looking for the board again."
         self.get_logger().info(response.message)
@@ -147,6 +151,9 @@ class BoardDetector(Node):
 
         ordered_base = self.lock.corners_base
         ordered_px = self.lock.corners_px
+        # The board was just found whole, so nothing is over it: measure how far away its surface is
+        if self.surface_depth is None:
+            self.surface_depth = vision.board_depth(self.camera.depth, ordered_px)
         yaw = vision.board_yaw(ordered_base)
         cells = [vision.cell_center(ordered_base, cell) for cell in range(9)]
         center = ordered_base.mean(axis=0)
@@ -166,7 +173,7 @@ class BoardDetector(Node):
 
     def read_state(self, image, ordered_px):
         """Read the cells, publish the board's state once the reading is stable, and return this image's reading."""
-        reading = vision.read_board(image, ordered_px)
+        reading = vision.read_board(image, ordered_px, self.camera.depth, self.surface_depth)
         if reading is None:
             self.get_logger().warn("Cannot read the board: something covers part of it.", throttle_duration_sec=5.0)
         previous = self.reading.board

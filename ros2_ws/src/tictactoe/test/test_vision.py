@@ -325,3 +325,62 @@ def test_a_game_of_moves_drawn_where_the_camera_says(pose):
         # The board is locked, so every reading uses the corners found before the first move
         assert vision.read_board(synthetic.render(*pose, ink=ink), corners_px) == "".join(expected)
 
+
+
+# The arm as Gazebo really shows it: white like the board, holding a blue marker
+WHITE_ARM_RGB = (225, 225, 225)
+PEN_RGB = (0, 55, 162)
+ARM_DEPTH = 0.45                 # the arm is about 30 cm above the board
+
+
+def clear_depth():
+    """The depth image of a clear table: the board's surface everywhere (the table is 3 mm farther, which does not matter)."""
+    return np.full((synthetic.IMAGE_HEIGHT, synthetic.IMAGE_WIDTH), synthetic.CAMERA_TO_BOARD, np.float32)
+
+
+def white_arm_over(image, depth, target_px):
+    """The image and depth with a white arm reaching from the bottom of the image to target_px, its blue marker at the end."""
+    image, depth = image.copy(), depth.copy()
+    u, v = (int(round(c)) for c in target_px)
+    base = (synthetic.IMAGE_WIDTH // 2, synthetic.IMAGE_HEIGHT - 1)
+    cv2.line(image, base, (u, v), WHITE_ARM_RGB, 60)
+    cv2.line(depth, base, (u, v), ARM_DEPTH, 60)
+    cv2.rectangle(image, (u - 12, v - 8), (u + 12, v + 8), PEN_RGB, -1)
+    return image, depth
+
+
+@pytest.mark.parametrize("pose", POSES)
+@pytest.mark.parametrize("cell", [0, 4, 8])
+def test_depth_catches_the_white_arm_that_colors_miss(pose, cell):
+    marks = "XO.OX.O.X"
+    image = synthetic.render(*pose, marks)
+    corners = detected_corners_px(image)
+    surface = vision.board_depth(clear_depth(), corners)
+    assert surface == pytest.approx(synthetic.CAMERA_TO_BOARD)
+    blocked, blocked_depth = white_arm_over(image, clear_depth(), synthetic.cell_center_px(*pose, cell))
+    # By its colors the arm looks like board and marker ink, so a wrong board is read
+    assert vision.read_board(blocked, corners) not in (None, marks)
+    assert vision.read_board(blocked, corners, blocked_depth, surface) is None
+    # With the arm gone the same board is read again
+    assert vision.read_board(image, corners, clear_depth(), surface) == marks
+
+
+def test_marks_and_a_slightly_uneven_board_are_not_in_the_way():
+    pose, marks = POSES[3], "XOXOXOOXO"
+    image = synthetic.render(*pose, marks)
+    corners = detected_corners_px(image)
+    depth = clear_depth()
+    depth[::2] -= 0.005                      # 5 mm of depth error on half the rows
+    assert vision.fraction_above_board(depth, corners, synthetic.CAMERA_TO_BOARD) == 0.0
+    assert vision.read_board(image, corners, depth, synthetic.CAMERA_TO_BOARD) == marks
+
+
+def test_no_depth_over_the_board_counts_as_blocked():
+    pose = POSES[0]
+    image = synthetic.render(*pose)
+    corners = detected_corners_px(image)
+    depth = clear_depth()
+    u, v = (int(round(c)) for c in synthetic.cell_center_px(*pose, 4))
+    depth[v - 10:v + 10, u - 10:u + 10] = np.nan
+    assert vision.read_board(image, corners, depth, synthetic.CAMERA_TO_BOARD) is None
+    assert vision.board_depth(np.full_like(depth, np.nan), corners) is None
