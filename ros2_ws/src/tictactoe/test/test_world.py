@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import synthetic
+from tictactoe import strokes
 
 pytest.importorskip("whiteboard_setup")
 from tictactoe import world  # noqa: E402  (after the skip)
@@ -81,3 +82,15 @@ def test_random_boards_are_reachable_and_in_the_camera_image():
         corners = synthetic.to_pixels(world.board_corners(x, y, yaw))
         assert (corners[:, 0] > 5).all() and (corners[:, 0] < world.CAMERA_WIDTH - 5).all()
         assert (corners[:, 1] > 5).all() and (corners[:, 1] < world.CAMERA_HEIGHT - 5).all()
+
+
+def test_the_arm_can_reach_every_o_it_might_draw():
+    """Every point of an O in any cell of a randomly placed board is in the area the reach test covered."""
+    rng = random.Random(1)
+    slack = 0.001        # the reach limits were checked at the X's corners; the ring between them bulges under 1 mm past
+    for _ in range(200):
+        x, y, yaw = world.random_board_pose(rng)
+        for cell in range(9):
+            for px, py in strokes.circle_points(world.cell_center(x, y, yaw, cell), world.O_DRAW_RADIUS):
+                assert world.REACH_MIN_RADIUS - slack <= math.hypot(px, py) <= world.REACH_MAX_RADIUS + slack
+                assert abs(math.atan2(py, px)) <= world.REACH_MAX_ANGLE + slack / world.REACH_MIN_RADIUS

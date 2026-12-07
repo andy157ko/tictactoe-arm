@@ -48,6 +48,7 @@ MARK_MODEL_PREFIX = "ttt_mark_"      # + the cell number: one mark per cell
 MARK_LINE_WIDTH = 0.006              # width of the ring and of the X's bars (about 4 pixels)
 MARK_LAYER = 0.0004                  # thickness of one layer of a mark
 O_RADIUS = 0.020                     # outer radius: a 4 cm ring in a 6 cm cell
+O_DRAW_RADIUS = O_RADIUS - MARK_LINE_WIDTH / 2   # the circle the pen's tip follows: the middle of the ring's line
 O_COLOR = "0.05 0.15 0.90 1"
 O_EMISSIVE = "0.0 0.05 0.40 1"
 X_COLOR = "0.90 0.05 0.05 1"
