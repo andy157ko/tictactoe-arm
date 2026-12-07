@@ -1,0 +1,85 @@
+"""Tests of motion.py's drawing with a stand-in for MoveIt: which moves are asked for, in which order.
+
+They need the MoveIt and course packages to import motion.py, so they run in the
+Kinova container. They do not move the arm.
+"""
+
+import logging
+import math
+
+import pytest
+
+pytest.importorskip("pymoveit2")
+pytest.importorskip("whiteboard_setup")
+from tictactoe import motion, world  # noqa: E402  (after the skips)
+
+LOGGER = logging.getLogger("test_motion")
+CENTER = (0.31, 0.05)
+
+
+class FakeMoveIt:
+    """Records every move asked of it. The move numbered fail_at (from 0), if any, cannot be planned."""
+
+    def __init__(self, fail_at=None):
+        self.moves = []          # (tip x, tip y, tip z, cartesian)
+        self.fail_at = fail_at
+
+    def plan(self, position, quat_xyzw, cartesian, cartesian_fraction_threshold):
+        assert tuple(quat_xyzw) == motion.PEN_DOWN_QUAT          # the marker always points straight down
+        assert cartesian_fraction_threshold == (1.0 if cartesian else 0.0)
+        x, y, z = position
+        self.moves.append((x, y, z - motion.MARKER_LENGTH, cartesian))
+        return None if len(self.moves) - 1 == self.fail_at else "trajectory"
+
+    def execute(self, trajectory):
+        pass
+
+    def wait_until_executed(self):
+        return True
+
+
+def test_draw_o_moves():
+    moveit2, inked = FakeMoveIt(), []
+    motion.draw_o(moveit2, LOGGER, CENTER, on_segment=lambda start, end: inked.append((start, end)))
+    moves = moveit2.moves
+    segments = motion.strokes.CIRCLE_SEGMENTS
+    assert len(moves) == segments + 3
+    # Above the start with a free move, straight down, around the ring with the pen down, straight up
+    assert moves[0][2:] == (pytest.approx(motion.PEN_UP_Z), False)
+    assert moves[1][:2] == pytest.approx(moves[0][:2])
+    for x, y, z, cartesian in moves[1:-1]:
+        assert z == pytest.approx(motion.PEN_DOWN_Z) and cartesian
+        assert math.hypot(x - CENTER[0], y - CENTER[1]) == pytest.approx(world.O_DRAW_RADIUS)
+    assert moves[-1][2:] == (pytest.approx(motion.PEN_UP_Z), True)
+    assert moves[-1][:2] == pytest.approx(moves[1][:2])              # the ring ends where it began
+    # Ink for every segment, end to end, in the order drawn
+    assert len(inked) == segments
+    for (_, end), (next_start, _) in zip(inked, inked[1:]):
+        assert end == next_start
+    assert inked[0][0] == pytest.approx(moves[1][:2]) and inked[-1][1] == pytest.approx(moves[1][:2])
+
+
+def test_draw_o_starts_nearest_the_arm():
+    moveit2 = FakeMoveIt()
+    motion.draw_o(moveit2, LOGGER, CENTER)
+    start = moveit2.moves[1][:2]
+    assert math.hypot(*start) == pytest.approx(math.hypot(*CENTER) - world.O_DRAW_RADIUS)
+
+
+def test_pen_is_lifted_when_a_move_fails():
+    """The 6th move with the pen down fails: the O stops there, with ink only for what was drawn, and the pen lifts."""
+    moveit2, inked = FakeMoveIt(fail_at=7), []
+    with pytest.raises(RuntimeError):
+        motion.draw_o(moveit2, LOGGER, CENTER, on_segment=lambda start, end: inked.append((start, end)))
+    assert len(inked) == 5
+    x, y, z, cartesian = moveit2.moves[-1]
+    assert z == pytest.approx(motion.PEN_UP_Z)
+    assert (x, y) == pytest.approx(inked[-1][1])                     # lifted from where the tip stopped
+    assert len(moveit2.moves) == 9                                   # nothing more was tried after lifting
+
+
+def test_no_ink_when_the_arm_cannot_get_there():
+    moveit2, inked = FakeMoveIt(fail_at=0), []
+    with pytest.raises(RuntimeError):
+        motion.draw_o(moveit2, LOGGER, CENTER, on_segment=lambda start, end: inked.append((start, end)))
+    assert inked == [] and len(moveit2.moves) == 1

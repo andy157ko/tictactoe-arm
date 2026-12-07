@@ -5,12 +5,18 @@ are the same; what changed for a board lying flat on the table:
   - the marker points along base_link -z instead of +x (PEN_DOWN_QUAT),
   - the end effector sits MARKER_LENGTH above the tip instead of behind it,
   - pen up / pen down move along z instead of x.
+
+draw_path() and draw_o() are new: they draw a mark on the board with the pen
+down, following the points from strokes.py.
 """
+
+import math
 
 from moveit_msgs.srv import GetMotionPlan
 from pymoveit2 import MoveIt2
 
-from tictactoe.world import BOARD_TOP_Z, MARKER_TIP_Z
+from tictactoe import strokes
+from tictactoe.world import BOARD_TOP_Z, MARKER_TIP_Z, O_DRAW_RADIUS
 
 MARKER_LENGTH = MARKER_TIP_Z          # end_effector_link -> marker tip (0.222 m)
 PRESS_DEPTH = 0.005                   # tip goes this far below the board surface
@@ -83,6 +89,41 @@ def pen_up_at(moveit2, logger, x, y, cartesian=True):
 def pen_down_at(moveit2, logger, x, y):
     """Move the tip straight down at (x, y) until it is PRESS_DEPTH below the board surface."""
     move_tip_to(moveit2, logger, (x, y, PEN_DOWN_Z), cartesian=True)
+
+
+def draw_path(moveit2, logger, points, on_segment=None):
+    """Draw one stroke: lower the pen at the first of `points` (x, y), move it through the rest, and lift it.
+
+    Every move with the pen down is a straight line. on_segment(start, end), if
+    given, is called after each one is drawn, to put the ink on the board (the
+    simulated marker leaves none). The pen is lifted even if a move fails, so
+    the arm is never left pressing on the board.
+    """
+    start = points[0]
+    pen_up_at(moveit2, logger, *start, cartesian=False)
+    try:
+        pen_down_at(moveit2, logger, *start)
+        # Drag the tip from each point to the next
+        for start, end in zip(points, points[1:]):
+            move_tip_to(moveit2, logger, (end[0], end[1], PEN_DOWN_Z), cartesian=True)
+            if on_segment is not None:
+                on_segment(start, end)
+    except RuntimeError:
+        # Lift from wherever the tip actually got to: the start of the move that failed
+        try:
+            pen_up_at(moveit2, logger, *start)
+        except RuntimeError as lift_error:
+            logger.error(f"Could not lift the pen: {lift_error}")
+        raise
+    pen_up_at(moveit2, logger, *points[-1])
+
+
+def draw_o(moveit2, logger, center_xy, on_segment=None):
+    """Draw an O around center_xy (a cell's center in base_link). on_segment is as in draw_path()."""
+    # Start at the point of the ring nearest the arm's base, the easiest one to reach
+    toward_base = math.atan2(-center_xy[1], -center_xy[0])
+    points = strokes.circle_points(center_xy, O_DRAW_RADIUS, start_angle=toward_base)
+    draw_path(moveit2, logger, points, on_segment)
 
 
 def wait_for_moveit(node, logger, timeout_s=30.0):
