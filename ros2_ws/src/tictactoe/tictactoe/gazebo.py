@@ -11,6 +11,7 @@ import subprocess
 
 from tictactoe import world
 
+INK_TRIES = 3            # Gazebo sometimes does not answer in time while the arm is moving; ask again
 OUR_MODEL = re.compile(rf"\b(?:{world.MARK_MODEL_PREFIX}|{world.INK_MODEL_PREFIX})\w+")
 
 
@@ -74,9 +75,15 @@ class Ink:
         length = math.hypot(end[0] - start[0], end[1] - start[1])
         name = world.ink_model_name(self.cell, self.count)
         self.count += 1
-        accepted = spawn_on_board(world.ink_sdf(self.mark, name, length), name,
-                                  (start[0] + end[0]) / 2, (start[1] + end[1]) / 2,
-                                  math.atan2(end[1] - start[1], end[0] - start[0]))
+        sdf = world.ink_sdf(self.mark, name, length)
+        # The name cannot be used twice, so asking again never lays the same strip twice
+        for _ in range(INK_TRIES):
+            if spawn_on_board(sdf, name, (start[0] + end[0]) / 2, (start[1] + end[1]) / 2,
+                              math.atan2(end[1] - start[1], end[0] - start[0])):
+                return
+            # Gazebo may have made the strip and only answered too late
+            if name in (marks_in_world() or []):
+                return
         # A missing strip leaves a gap in the mark but should not stop the arm
-        if not accepted and self.logger is not None:
+        if self.logger is not None:
             self.logger.warn(f"Gazebo did not take ink strip {name}.")

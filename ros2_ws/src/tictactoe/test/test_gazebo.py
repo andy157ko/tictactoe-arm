@@ -54,12 +54,28 @@ def test_ink_follows_the_pen(monkeypatch):
 
 
 def test_a_refused_strip_is_reported_but_does_not_stop_the_drawing(monkeypatch):
-    monkeypatch.setattr(gazebo, "spawn_on_board", lambda *args: False)
+    asked = []
+    monkeypatch.setattr(gazebo, "spawn_on_board", lambda sdf, name, x, y, yaw: asked.append(name) and False)
+    monkeypatch.setattr(gazebo, "marks_in_world", lambda: [])
     warnings = []
     ink = gazebo.Ink("X", 0, logger=types.SimpleNamespace(warn=warnings.append))
     ink.segment((0.30, 0.0), (0.31, 0.0))
     ink.segment((0.31, 0.0), (0.32, 0.0))
     assert ink.count == 2 and len(warnings) == 2
+    # Each strip was asked for INK_TRIES times before giving up
+    assert asked == ["ttt_ink_0_0"] * gazebo.INK_TRIES + ["ttt_ink_0_1"] * gazebo.INK_TRIES
+
+
+def test_a_strip_gazebo_misses_once_is_asked_for_again(monkeypatch):
+    answers, asked = iter([False, True, True]), []
+    monkeypatch.setattr(gazebo, "spawn_on_board", lambda sdf, name, x, y, yaw: asked.append(name) or next(answers))
+    monkeypatch.setattr(gazebo, "marks_in_world", lambda: None)      # the model list cannot be read
+    warnings = []
+    ink = gazebo.Ink("O", 4, logger=types.SimpleNamespace(warn=warnings.append))
+    ink.segment((0.30, 0.0), (0.31, 0.0))
+    ink.segment((0.31, 0.0), (0.32, 0.0))
+    # The first strip took two asks, under the same name; the second took one
+    assert asked == ["ttt_ink_4_0", "ttt_ink_4_0", "ttt_ink_4_1"] and warnings == []
 
 
 def test_create_request_text():
@@ -85,3 +101,15 @@ def test_marks_in_world_picks_out_marks_and_ink(monkeypatch):
 def test_marks_in_world_without_gazebo(monkeypatch):
     monkeypatch.setattr(gazebo.subprocess, "run", fake_gz("", returncode=1))
     assert gazebo.marks_in_world() is None
+
+
+def test_a_strip_gazebo_made_but_answered_late_is_not_asked_for_again(monkeypatch):
+    asked = []
+    monkeypatch.setattr(gazebo, "spawn_on_board", lambda sdf, name, x, y, yaw: asked.append(name) and False)
+    monkeypatch.setattr(gazebo, "marks_in_world", lambda: ["ttt_ink_4_0", "ttt_mark_2"])
+    warnings = []
+    ink = gazebo.Ink("O", 4, logger=types.SimpleNamespace(warn=warnings.append))
+    ink.segment((0.30, 0.0), (0.31, 0.0))
+    # The strip is in Gazebo's model list, so it is there: no second ask, no warning
+    assert asked == ["ttt_ink_4_0"] and warnings == []
+
