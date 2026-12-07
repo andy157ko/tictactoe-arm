@@ -50,6 +50,12 @@ class FakeBoard:
         self.reads_mark = reads_mark
         self.waited_for = None
 
+    @classmethod
+    def with_state(cls, state):
+        board = cls()
+        board.state = state
+        return board
+
     def cell_center(self, cell):
         return (0.30 + 0.01 * cell, 0.05)
 
@@ -68,3 +74,20 @@ def test_a_move_draws_parks_then_checks(monkeypatch, reads_mark):
     assert player_move.play_move(None, LOGGER, board, 4) is reads_mark
     assert steps == [("draw", board.cell_center(4)), "park"]
     assert board.waited_for == (4, "O")
+
+
+def test_asks_again_until_the_move_can_be_made(monkeypatch, capsys):
+    typed = iter(["nine", "0", "9", "4"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    assert player_move.ask_for_move(FakeBoard.with_state(STATE)) == 4
+    shown = capsys.readouterr().out
+    assert player_move.format_board(STATE) in shown
+    assert shown.count("0 to 8") == 2 and "already holds an X" in shown
+
+
+def test_a_closed_terminal_quits(monkeypatch):
+    def closed(prompt):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", closed)
+    assert player_move.ask_for_move(FakeBoard.with_state(STATE)) is None
+

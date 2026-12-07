@@ -309,3 +309,19 @@ def test_the_board_is_still_found_with_a_drawn_o():
     empty = vision.find_board_quad(synthetic.render(*pose))
     drawn = vision.find_board_quad(synthetic.render(*pose, ink=drawn_o(pose, 0) + drawn_o(pose, 8)))
     assert np.abs(np.sort(drawn, axis=0) - np.sort(empty, axis=0)).max() < 0.5
+
+
+@pytest.mark.parametrize("pose", POSES)
+def test_a_game_of_moves_drawn_where_the_camera_says(pose):
+    """The whole loop, several moves running: find the board, draw each O at the detected center of its cell, read it back."""
+    corners_px = detected_corners_px(synthetic.render(*pose))
+    corners = synthetic.to_base(corners_px)          # ordered like corners_px
+    ink, expected = [], list(".........")
+    for cell in (4, 0, 8, 2, 6, 5):
+        center = vision.cell_center(corners, cell)
+        points = strokes.circle_points(center, O_DRAW_RADIUS, start_angle=math.atan2(-center[1], -center[0]))
+        ink += [(start, end, synthetic.O_RGB) for start, end in zip(points, points[1:])]
+        expected[cell] = "O"
+        # The board is locked, so every reading uses the corners found before the first move
+        assert vision.read_board(synthetic.render(*pose, ink=ink), corners_px) == "".join(expected)
+
