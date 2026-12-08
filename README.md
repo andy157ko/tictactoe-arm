@@ -19,8 +19,8 @@ the course's Kinova Docker image.
 | M2 | Board detection: 9 cell centers in `base_link` from the camera | Done |
 | M3 | Player moves (O) and reading the board state from the camera | Next |
 | M4 | Minimax for the robot's move | Planned |
-| M5 | The arm draws an X in the chosen cell | Planned |
-| M6 | Full game loop, video, and writeup | Planned |
+| M5 | The arm draws an X in the chosen cell | Code and tests done; check in Gazebo |
+| M6 | Full game loop, video, and writeup | Game loop done (waits on M4's `minimax.py`); video and writeup to do |
 
 ## Repository layout
 
@@ -38,7 +38,11 @@ tictactoe-arm/
             ├── table_scene.py        adds the table and arm mount to MoveIt's planning scene
             ├── camera_relay.py       publishes the Gazebo camera like the course's D435i
             ├── vision.py             board detection (OpenCV, no ROS)
-            └── board_detector.py     M2 node: board corners and cell centers in base_link
+            ├── board_detector.py     M2 node: board corners and cell centers in base_link
+            ├── strokes.py            pen paths for an O (ring) and an X (two diagonals), no ROS
+            ├── robot_move.py         M5 node: the arm draws an X in a cell you name
+            ├── referee.py            whose turn it is, who won (no ROS)
+            └── play_game.py          M6 node: the full game loop, with minimax plugged in
 ```
 
 ## Setup
@@ -99,6 +103,7 @@ source ~/workspaces/tictactoe-arm/ros2_ws/install/setup.bash
 | 2 | `kinova-sim-moveit` | MoveIt and RViz (start after the arm appears in Gazebo) |
 | 3 | `ros2 run tictactoe board_detector` | Finds the board and publishes its cells |
 | 4 | `ros2 run rqt_image_view rqt_image_view /board/debug_image` | Camera image with the detected board |
+| 5 | `ros2 run tictactoe play_game` | Plays a game: you type O moves, the robot answers with X |
 
 Launch options:
 
@@ -221,17 +226,67 @@ The arm must not block the camera's view of the board; if the detector prints
 `No board in the camera image`, move the arm away (for example by running
 `reach_test`, which ends at its ready pose).
 
-## M3 to M6 (planned)
+## M3 and M4 (planned)
 
 - **M3, player move and board state.** A node asks for a cell number, places a
   blue O on that cell in Gazebo, and the detector reports each cell as empty, O,
   or X from the colors in the camera image. The arm parks out of the camera's view
   before each reading.
-- **M4, minimax.** Pure Python with unit tests; the robot never loses.
-- **M5, drawing X.** The arm strokes both diagonals of the chosen cell at pen-down
-  depth; red segments are spawned along the path so the X is visible to the camera.
-- **M6, game loop.** Read the board, wait for the player, choose, draw, repeat
-  until a win or a draw. Record the video and write up the project.
+- **M4, minimax.** M4 will be the previously mentioned minimax algorithm implemented in Python with unit tests - the robot never loses! The minimax code will be connected into the game loop as `tictactoe/minimax.py` by implementing the function `choose_move(board) -> cell` (M6).
+
+## M5: Drawing an X
+
+The file `robot_move.py` draws the robot's X in a single cell by aiming at the cell centers the camera finds (`/board/cells`), rather than at the actual location of the board. The same camera-to-arm control loop used by the player to draw an O is used here.
+
+1. `strokes.board_axes` computes the far and left directions of the board (so the X rotates when the board moves) from its nine cell centers.
+
+2. `strokes.x_strokes` is the two diagonals of a square of side 2*X_HALF_SIZE (3.6cm), centered on the cell. Their ends are exactly the points `world.board_pose_ok()` checked for reach. Each stroke begins at its end closest to the arm base.
+
+3. `motion.draw_x` draws each diagonal by calling `draw_path`. It moves above the starting point, draws downward, along the diagonal, then upward. If a move fails, the pen is raised and the second stroke will not be drawn.
+
+4. `gazebo.Ink` lays red ink along each stroke so that the camera can read it. Once a drawing is complete, the arm parks until the camera reads an "X".
+
+You can run this with:
+Use `ros2 run tictactoe robot_move 4` to draw an X in square 4, or simply `ros2 run tictactoe robot_move` to have the robot ask for squares until you quit.
+
+The unit tests ensure that two ink strips (representing one X) are detected as an X by the board detector when viewed from different angles and when other marks are present on the board. Also that the amount of red present in the X is approximately the same as what `place_mark` uses as its model X.
+
+To verify this, launch tabs 1-4, and in a terminal window type `ros2 run tictactoe robot_move 0` followed by `4` and then `8`. Each X you have drawn should appear in the debug image and should be logged as having been found by the detector node.
+
+## M6: Game loop
+
+The game loop in `play_game.py` runs the game until there is a winner or all of the cells are filled.
+
+1. It uses the `BoardClient` to read the current board state from the camera.
+
+2. `referee.to_move` determines who should play next according to the number of Xs and Os on the board.
+
+3. When it is your turn, you press a cell number and the arm draws an O for you using `player_move.play_move`. When it is the computers turn, the selected strategy chooses a cell and the arm draws an X using `robot_move.play_move`.
+
+4. The camera detects the mark as soon as you make it. If it interprets the mark incorrectly, the game keeps the move as it was made and continues from there.
+
+You can start the game with:
+`ros2 run tictactoe play_game` (robot goes first as X) or `ros2 run tictactoe play_game player` (player goes first as O).
+
+To implement your own robot strategy, create a function called `choose_move(board: str) -> int` in `tictactoe/minimax.py`.
+
+The board is represented as a string of 9 X, O and '.' (blank cell) characters, indexed from 0 to 8. The robot plays as X. If no such function exists, the program will prompt you for the robot's move as well. The game will end if the strategy chooses an illegal cell.
+
+A stopped game may be restarted by running `play_game` with the same first player as the original game. It will retrieve the current board from the camera.
+
+Start tabs 1-4, and `ros2 run tictactoe play_game` and play the game through.
+
+## Tests
+
+To run the tests navigate to `ros2_ws/src/tictactoe` and run:
+
+```bash
+python3 -m pytest test
+```
+
+`test_strokes.py`, `test_referee.py`, `test_vision.py` require numpy, opencv and pytest.
+
+`test_motion.py`, `test_robot_move.py`, `test_play_game.py` and others require ros and course packages and must be run within the Kinova container. Otherwise, these tests will be skipped.
 
 ## Troubleshooting
 
@@ -253,4 +308,3 @@ The arm must not block the camera's view of the board; if the detector prints
 - Camera helper: the course's
   [`project_cameras`](https://github.com/MEMS-Intro-to-Robotics/project_cameras) package.
 - Pen motion functions: adapted from my midterm project (`write_initials.py`).
-echo "Wrote ~/workspaces/tictactoe-arm/README.md"

@@ -28,6 +28,8 @@ setup(
             "board_detector = tictactoe.board_detector:main",
             "place_mark = tictactoe.place_mark:main",
             "player_move = tictactoe.player_move:main",
+            "robot_move = tictactoe.robot_move:main",
+            "play_game = tictactoe.play_game:main",
         ],
     },
 )

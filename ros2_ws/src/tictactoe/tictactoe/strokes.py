@@ -29,3 +29,35 @@ def circle_points(center_xy, radius, segments=CIRCLE_SEGMENTS, start_angle=0.0):
         angle = start_angle + 2 * math.pi * (i % segments) / segments
         points.append((center_x + radius * math.cos(angle), center_y + radius * math.sin(angle)))
     return points
+
+
+def _unit(dx, dy):
+    length = math.hypot(dx, dy)
+    return dx / length, dy / length
+
+
+def _mean(points):
+    return (sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
+
+
+def board_axes(cells):
+    """far and left unit vectors, from the 9 cell centers."""
+    far_row, near_row = _mean(cells[0:3]), _mean(cells[6:9])
+    left_col, right_col = _mean(cells[0::3]), _mean(cells[2::3])
+    far = _unit(far_row[0] - near_row[0], far_row[1] - near_row[1])
+    left = _unit(left_col[0] - right_col[0], left_col[1] - right_col[1])
+    return far, left
+
+
+def x_strokes(center_xy, half_size, far, left):
+    """the two diagnol strokes of an x, each starting at the end nearer the base."""
+    cx, cy = center_xy
+    diagonals = []
+    # side=+1 is the far-left/near-right diagonal, -1 is the other one
+    for side in (1, -1):
+        dx = half_size * (far[0] + side * left[0])
+        dy = half_size * (far[1] + side * left[1])
+        ends = sorted([(cx + dx, cy + dy), (cx - dx, cy - dy)], key=lambda p: math.hypot(*p))
+        diagonals.append(ends)
+    diagonals.sort(key=lambda stroke: math.hypot(*stroke[0]))
+    return diagonals
