@@ -17,7 +17,7 @@ from moveit_msgs.srv import GetMotionPlan
 from pymoveit2 import MoveIt2
 
 from tictactoe import strokes
-from tictactoe.world import BOARD_TOP_Z, MARKER_TIP_Z, O_DRAW_RADIUS
+from tictactoe.world import BOARD_TOP_Z, MARKER_TIP_Z, O_DRAW_RADIUS, X_HALF_SIZE
 
 MARKER_LENGTH = MARKER_TIP_Z          # end_effector_link -> marker tip (0.222 m)
 PRESS_DEPTH = 0.005                   # tip goes this far below the board surface
@@ -130,6 +130,13 @@ def draw_o(moveit2, logger, center_xy, on_segment=None):
     toward_base = math.atan2(-center_xy[1], -center_xy[0])
     points = strokes.circle_points(center_xy, O_DRAW_RADIUS, start_angle=toward_base)
     draw_path(moveit2, logger, points, on_segment)
+
+
+def draw_x(moveit2, logger, center_xy, axes, on_segment=None):
+    """draw an x on a cell. axes come from strokes.board_axes()."""
+    # two seperate strokes, so the pen comes up between the diagonals
+    for stroke in strokes.x_strokes(center_xy, X_HALF_SIZE, *axes):
+        draw_path(moveit2, logger, stroke, on_segment)
 
 
 def park(moveit2, logger):

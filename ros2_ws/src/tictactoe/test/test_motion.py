@@ -90,6 +90,51 @@ def test_no_ink_when_the_arm_cannot_get_there():
     assert inked == [] and len(moveit2.moves) == 1
 
 
+SQUARE_AXES = ((1.0, 0.0), (0.0, 1.0))          # board lined up with the arm: far = +x, left = +y
+
+
+def test_draw_x_moves():
+    moveit2, inked = FakeMoveIt(), []
+    motion.draw_x(moveit2, LOGGER, CENTER, SQUARE_AXES, on_segment=lambda start, end: inked.append((start, end)))
+    moves = moveit2.moves
+    assert len(moves) == 8
+    for stroke_moves in (moves[:4], moves[4:]):
+        above, down, along, up = stroke_moves
+        assert above[2:] == (pytest.approx(motion.PEN_UP_Z), False)
+        assert down[:2] == pytest.approx(above[:2]) and down[2:] == (pytest.approx(motion.PEN_DOWN_Z), True)
+        assert along[2:] == (pytest.approx(motion.PEN_DOWN_Z), True)
+        assert up[:2] == pytest.approx(along[:2]) and up[2:] == (pytest.approx(motion.PEN_UP_Z), True)
+    ends = sorted([moves[1][:2], moves[2][:2], moves[5][:2], moves[6][:2]])
+    half = world.X_HALF_SIZE
+    expected = sorted((CENTER[0] + sx * half, CENTER[1] + sy * half) for sx in (1, -1) for sy in (1, -1))
+    assert ends == pytest.approx(expected)
+    assert inked == [(pytest.approx(moves[1][:2]), pytest.approx(moves[2][:2])),
+                     (pytest.approx(moves[5][:2]), pytest.approx(moves[6][:2]))]
+
+
+def test_draw_x_ends_match_the_reachable_stroke_ends():
+    board_x, board_y, yaw = 0.33, -0.08, 0.4
+    cells = [world.cell_center(board_x, board_y, yaw, cell) for cell in range(9)]
+    axes = motion.strokes.board_axes(cells)
+    checked = world.x_stroke_points(board_x, board_y, yaw)
+    # board placement only checked these points for reach, so the arm shouldn't go anywhere else
+    for cell in range(9):
+        moveit2 = FakeMoveIt()
+        motion.draw_x(moveit2, LOGGER, cells[cell], axes)
+        for x, y, z, _ in moveit2.moves:
+            assert min(math.hypot(x - px, y - py) for px, py in checked) < 1e-9
+
+
+def test_x_stops_after_a_failed_stroke():
+    """first stroke fails: pen lifts, second stroke never tried."""
+    moveit2, inked = FakeMoveIt(fail_at=2), []
+    with pytest.raises(RuntimeError):
+        motion.draw_x(moveit2, LOGGER, CENTER, SQUARE_AXES, on_segment=lambda start, end: inked.append((start, end)))
+    assert inked == []
+    assert len(moveit2.moves) == 4
+    assert moveit2.moves[-1][2] == pytest.approx(motion.PEN_UP_Z)
+
+
 def test_park_goes_to_the_park_joints():
     moveit2 = FakeMoveIt()
     motion.park(moveit2, LOGGER)

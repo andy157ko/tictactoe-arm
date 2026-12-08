@@ -49,3 +49,57 @@ def test_default_circle_is_round_enough():
 def test_bad_circles_are_refused(radius, segments):
     with pytest.raises(ValueError):
         strokes.circle_points(CENTER, radius, segments=segments)
+
+
+CELL = 0.06
+HALF = 0.018
+
+
+def grid_cells(center, yaw):
+    """9 cell centers for a board at center, turned by yaw."""
+    cells = []
+    for cell in range(9):
+        row, column = divmod(cell, 3)
+        local_x, local_y = (1 - row) * CELL, (1 - column) * CELL
+        cells.append((center[0] + math.cos(yaw) * local_x - math.sin(yaw) * local_y,
+                       center[1] + math.sin(yaw) * local_x + math.cos(yaw) * local_y))
+    return cells
+
+
+@pytest.mark.parametrize("yaw", [0.0, 0.3, -0.6, math.radians(44.0)])
+def test_board_axes_point_far_and_left(yaw):
+    far, left = strokes.board_axes(grid_cells((0.33, 0.05), yaw))
+    assert far == pytest.approx((math.cos(yaw), math.sin(yaw)))
+    assert left == pytest.approx((-math.sin(yaw), math.cos(yaw)))
+
+
+def test_x_on_a_square_board():
+    """square board: ends are the center +- half in x and y."""
+    center = (0.30, 0.06)
+    ends = [end for stroke in strokes.x_strokes(center, HALF, (1.0, 0.0), (0.0, 1.0)) for end in stroke]
+    expected = [(0.30 + sx * HALF, 0.06 + sy * HALF) for sx in (1, -1) for sy in (1, -1)]
+    assert sorted(ends) == pytest.approx(sorted(expected))
+
+
+@pytest.mark.parametrize("yaw", [0.0, 0.3, -0.6, math.radians(44.0)])
+@pytest.mark.parametrize("cell", [0, 4, 8])
+def test_x_strokes_cross_at_the_center_along_the_diagonals(yaw, cell):
+    cells = grid_cells((0.33, -0.05), yaw)
+    axes = strokes.board_axes(cells)
+    center = cells[cell]
+    (a0, a1), (b0, b1) = strokes.x_strokes(center, HALF, *axes)
+    for start, end in ((a0, a1), (b0, b1)):
+        assert ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2) == pytest.approx(center)
+        assert math.hypot(end[0] - start[0], end[1] - start[1]) == pytest.approx(2 * math.sqrt(2) * HALF)
+        # at 45 degrees to the edges, a stroke covers exactly 2 * half along the far axis
+        along = abs((end[0] - start[0]) * axes[0][0] + (end[1] - start[1]) * axes[0][1])
+        assert along == pytest.approx(2 * HALF)
+    dot = (a1[0] - a0[0]) * (b1[0] - b0[0]) + (a1[1] - a0[1]) * (b1[1] - b0[1])
+    assert dot == pytest.approx(0.0, abs=1e-12)
+
+
+def test_x_strokes_start_near_the_arm():
+    (a0, a1), (b0, b1) = strokes.x_strokes((0.35, 0.10), HALF, (1.0, 0.0), (0.0, 1.0))
+    assert math.hypot(*a0) < math.hypot(*a1)
+    assert math.hypot(*b0) < math.hypot(*b1)
+    assert math.hypot(*a0) <= math.hypot(*b0)

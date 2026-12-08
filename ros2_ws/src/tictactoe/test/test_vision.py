@@ -304,6 +304,36 @@ def test_a_drawn_o_looks_like_the_o_model_to_the_camera():
     assert blue_drawn == pytest.approx(blue_model, abs=0.05)
 
 
+def drawn_x(pose, cell):
+    """ink for an x the arm drew, aimed off the detected cells."""
+    corners = synthetic.to_base(detected_corners_px(synthetic.render(*pose)))
+    cells = [vision.cell_center(corners, c) for c in range(9)]
+    axes = strokes.board_axes(cells)
+    return [(start, end, synthetic.X_RGB)
+            for start, end in strokes.x_strokes(cells[cell], synthetic.X_HALF_SIZE, *axes)]
+
+
+@pytest.mark.parametrize("pose", POSES)
+@pytest.mark.parametrize("cell", [0, 4, 5, 8])
+def test_an_x_drawn_by_the_arm_is_read_as_an_x(pose, cell):
+    """the arm's two strokes read as an x."""
+    marks = "O.......O" if cell not in (0, 8) else "..O.O...."
+    image = synthetic.render(*pose, marks, ink=drawn_x(pose, cell))
+    expected = marks[:cell] + "X" + marks[cell + 1:]
+    assert vision.read_board(image, detected_corners_px(image)) == expected
+
+
+def test_a_drawn_x_looks_like_the_x_model_to_the_camera():
+    """about as much red as the x model."""
+    pose = POSES[1]
+    model = synthetic.render(*pose, "....X....")
+    drawn = synthetic.render(*pose, ink=drawn_x(pose, 4))
+    corners = detected_corners_px(model)
+    red_model = vision.cell_color_fractions(vision.warp_board(model, corners))[4, 1]
+    red_drawn = vision.cell_color_fractions(vision.warp_board(drawn, corners))[4, 1]
+    assert red_drawn == pytest.approx(red_model, abs=0.05)
+
+
 def test_the_board_is_still_found_with_a_drawn_o():
     pose = POSES[2]
     empty = vision.find_board_quad(synthetic.render(*pose))
