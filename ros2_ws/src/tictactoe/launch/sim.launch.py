@@ -4,6 +4,7 @@
     ros2 launch tictactoe sim.launch.py seed:=7                       (same board pose every time)
     ros2 launch tictactoe sim.launch.py board_x:=0.36 board_y:=0.0 board_yaw:=0.0
     ros2 launch tictactoe sim.launch.py camera:=false                 (arm and board only, no camera)
+    ros2 launch tictactoe sim.launch.py detector:=false               (run board_detector yourself)
 
 Starts:
   1. Gazebo with our own world (table, arm mount, overhead RGB-D camera) and the
@@ -15,7 +16,9 @@ Starts:
   3. the camera bridge and relay, which publish the camera like the course's D435i;
   4. the transforms base_link -> camera_link -> camera_color_optical_frame, and
      base_link -> board_truth (the board's real pose, for checking the detection);
-  5. the nodes that add the table and the marker holder to MoveIt's planning scene.
+  5. the nodes that add the table and the marker holder to MoveIt's planning scene;
+  6. board_detector (M2/M3), which finds the board in the camera image, locks it,
+     and publishes its cells and what is in them (/board/cells, /board/state).
 
 Start MoveIt and RViz separately with kinova-sim-moveit, as in the midterm.
 """
@@ -31,9 +34,11 @@ from launch import LaunchDescription
 from launch.actions import (AppendEnvironmentVariable, DeclareLaunchArgument, ExecuteProcess,
                             IncludeLaunchDescription, LogInfo, OpaqueFunction, RegisterEventHandler,
                             TimerAction)
+from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import (Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution,
+                                  PythonExpression)
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -183,6 +188,11 @@ def generate_launch_description() -> LaunchDescription:
                        parameters=[{"watch": True, "use_sim_time": True}])
     attach_pen = Node(package="whiteboard_setup", executable="attach_pen", output="screen",
                       parameters=[{"watch": True, "use_sim_time": True}])
+    # The detector needs the camera, so it only starts when both are on
+    detector_on = PythonExpression(["'", LaunchConfiguration("detector"), "' == 'true' and '",
+                                    LaunchConfiguration("camera"), "' == 'true'"])
+    board_detector = Node(package="tictactoe", executable="board_detector", output="screen",
+                          condition=IfCondition(detector_on))
     gui_camera = ExecuteProcess(
         cmd=["bash", "-c",
              "for i in $(seq 30); do gz service -s /gui/move_to/pose --reqtype gz.msgs.GUICamera "
@@ -197,9 +207,13 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("seed", default_value="random", description="Random seed for the board pose"),
         DeclareLaunchArgument("camera", default_value="true", choices=["true", "false"],
                               description="false leaves out the overhead camera (to test the arm alone)"),
+        DeclareLaunchArgument("detector", default_value="true", choices=["true", "false"],
+                              description="false leaves out board_detector, to run it in a tab of its own"),
         OpaqueFunction(function=gazebo_and_arm),
         camera_mount_tf,
         camera_optical_tf,
         OpaqueFunction(function=board_actions),
         TimerAction(period=8.0, actions=[gui_camera, camera_bridge, camera_relay, table_scene, attach_pen]),
+        # After the board (6 s) and the camera bridge (8 s); it waits for camera images itself
+        TimerAction(period=10.0, actions=[board_detector]),
     ])
