@@ -78,7 +78,9 @@ def test_x_on_a_square_board():
     center = (0.30, 0.06)
     ends = [end for stroke in strokes.x_strokes(center, HALF, (1.0, 0.0), (0.0, 1.0)) for end in stroke]
     expected = [(0.30 + sx * HALF, 0.06 + sy * HALF) for sx in (1, -1) for sy in (1, -1)]
-    assert sorted(ends) == pytest.approx(sorted(expected))
+    # approx can't compare a list of (x, y) pairs, so compare the flat list of numbers
+    flat = [value for end in sorted(ends) for value in end]
+    assert flat == pytest.approx([value for end in sorted(expected) for value in end])
 
 
 @pytest.mark.parametrize("yaw", [0.0, 0.3, -0.6, math.radians(44.0)])

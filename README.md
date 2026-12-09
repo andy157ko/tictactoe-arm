@@ -18,9 +18,9 @@ the course's Kinova Docker image.
 | M1 | Table world, overhead RGB-D camera, randomly placed board | Done |
 | M2 | Board detection: 9 cell centers in `base_link` from the camera | Done |
 | M3 | Player moves (O) and reading the board state from the camera | Next |
-| M4 | Minimax for the robot's move | Planned |
+| M4 | Minimax for the robot's move | Code and tests done |
 | M5 | The arm draws an X in the chosen cell | Code and tests done; check in Gazebo |
-| M6 | Full game loop, video, and writeup | Game loop done (waits on M4's `minimax.py`); video and writeup to do |
+| M6 | Full game loop, video, and writeup | Game loop done, minimax plugged in; check in Gazebo, then video and writeup |
 
 ## Repository layout
 
@@ -42,7 +42,8 @@ tictactoe-arm/
             ├── strokes.py            pen paths for an O (ring) and an X (two diagonals), no ROS
             ├── robot_move.py         M5 node: the arm draws an X in a cell you name
             ├── referee.py            whose turn it is, who won (no ROS)
-            └── play_game.py          M6 node: the full game loop, with minimax plugged in
+            ├── play_game.py          M6 node: the full game loop, with minimax plugged in
+            └── minimax.py            M4: the robot's move by minimax (no ROS)
 ```
 
 ## Setup
@@ -226,13 +227,35 @@ The arm must not block the camera's view of the board; if the detector prints
 `No board in the camera image`, move the arm away (for example by running
 `reach_test`, which ends at its ready pose).
 
-## M3 and M4 (planned)
+## M3: Player move and board state
 
-- **M3, player move and board state.** A node asks for a cell number, places a
-  blue O on that cell in Gazebo, and the detector reports each cell as empty, O,
-  or X from the colors in the camera image. The arm parks out of the camera's view
-  before each reading.
-- **M4, minimax.** M4 will be the previously mentioned minimax algorithm implemented in Python with unit tests - the robot never loses! The minimax code will be connected into the game loop as `tictactoe/minimax.py` by implementing the function `choose_move(board) -> cell` (M6).
+`ros2 run tictactoe player_move` asks for a cell number and the arm draws a
+blue O there, leaving ink in Gazebo (`gazebo.Ink`). The detector reports each
+cell as empty, O, or X from the colors in the camera image, on `/board/state`.
+The arm parks out of the camera's view before each reading.
+`ros2 run tictactoe place_mark 4` puts an O straight into Gazebo without the
+arm, for testing the detector.
+
+## M4: Minimax
+
+`tictactoe/minimax.py` picks the robot's move. `choose_move(board)` takes the
+9-character board (X, O and '.') and returns the cell for X.
+
+1. `score(board, mark)` searches every game from this board to the end, with
+   X taking the highest score and O the lowest. Tic-tac-toe has under 6000
+   boards, so the whole tree is searched, and `lru_cache` remembers each board's
+   score so it is only worked out once.
+2. A win for X scores `10 - moves played`, a loss `-10 + moves played`, and a
+   draw 0. So the robot wins as fast as it can and, if it can't win, it puts off
+   a loss as long as possible.
+3. When several cells score the same, it takes the center, then a corner, then
+   an edge, so its play is the same every time.
+4. A board that isn't X's turn, is already over, or isn't 9 X/O/. characters
+   raises `ValueError`, which `play_game` reports before parking the arm.
+
+`test_minimax.py` checks that it takes a win, blocks a win, prefers winning to
+blocking, and, by playing every possible O move against it with either side
+going first, that it never loses.
 
 ## M5: Drawing an X
 

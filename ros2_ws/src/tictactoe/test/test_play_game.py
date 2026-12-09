@@ -124,8 +124,18 @@ def test_loads_minimax_when_it_exists(monkeypatch):
 
 
 def test_no_strategy_without_minimax(monkeypatch):
-    monkeypatch.delitem(sys.modules, play_game.STRATEGY_MODULE, raising=False)
+    # minimax.py exists now, so pretend it doesn't
+    def missing(name):
+        error = ModuleNotFoundError(f"No module named '{name}'")
+        error.name = name
+        raise error
+    monkeypatch.setattr(play_game.importlib, "import_module", missing)
     assert play_game.load_strategy() is None
+
+
+def test_loads_the_real_minimax():
+    from tictactoe import minimax
+    assert play_game.load_strategy() is minimax.choose_move
 
 
 def test_a_broken_minimax_is_not_hidden(monkeypatch):
