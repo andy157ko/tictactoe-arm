@@ -9,6 +9,7 @@ pytest.importorskip("rclpy")
 pytest.importorskip("pymoveit2")
 pytest.importorskip("whiteboard_setup")
 from tictactoe import robot_move, world  # noqa: E402  (after the skips)
+from tictactoe import gazebo as gazebo_module  # noqa: E402
 
 LOGGER = logging.getLogger("test_robot_move")
 STATE = "XO......."
@@ -60,6 +61,22 @@ def test_a_move_draws_parks_then_checks(monkeypatch, reads_mark):
     assert far == pytest.approx((math.cos(yaw), math.sin(yaw)))
     assert left == pytest.approx((-math.sin(yaw), math.cos(yaw)))
     assert board.waited_for == (4, "X")
+
+
+def test_ink_is_laid_after_parking(monkeypatch):
+    """the x's ink goes into gazebo in one piece, once the arm is out of the way."""
+    steps = []
+
+    def draw(moveit2, logger, center, axes, on_segment):
+        steps.append("draw")
+        on_segment((0.30, 0.0), (0.31, 0.0))
+        on_segment((0.31, 0.0), (0.32, 0.0))
+    monkeypatch.setattr(robot_move.motion, "draw_x", draw)
+    monkeypatch.setattr(robot_move.motion, "park", lambda moveit2, logger: steps.append("park"))
+    monkeypatch.setattr(robot_move.Ink, "lay", lambda ink: steps.append(("lay", ink.mark, ink.cell, len(ink.segments))))
+    monkeypatch.setattr(gazebo_module, "show_preview", lambda *args: steps.append("preview"))
+    robot_move.play_move(None, LOGGER, FakeBoard(), 4)
+    assert steps == ["draw", "preview", "preview", "park", ("lay", "X", 4, 2)]
 
 
 def test_a_failed_x_parks_the_arm(monkeypatch):

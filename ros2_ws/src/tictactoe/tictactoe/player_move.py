@@ -65,8 +65,11 @@ def ask_for_move(board):
 
 def play_move(moveit2, logger, board, cell):
     """Draw the player's O in a cell, park, and wait for the camera to read it. True if the camera read it."""
-    motion.draw_o(moveit2, logger, board.cell_center(cell), Ink(PLAYER_MARK, cell, logger).segment)
+    ink = Ink(PLAYER_MARK, cell, logger)
+    motion.draw_o(moveit2, logger, board.cell_center(cell), ink.segment)
     motion.park(moveit2, logger)
+    # The ink goes on in one piece once the arm is out of the way (see gazebo.Ink)
+    ink.lay()
     return board.wait_for_mark(cell, PLAYER_MARK)
 
 

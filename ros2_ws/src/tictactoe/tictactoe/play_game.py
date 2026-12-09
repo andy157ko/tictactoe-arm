@@ -23,6 +23,7 @@ PLAYER = "O"
 STRATEGY_MODULE = "tictactoe.minimax"
 USAGE = "Usage: play_game [robot|player]   (who moves first; the robot by default)"
 RESULTS = {ROBOT: "The robot wins.", PLAYER: "You win!", "draw": "It's a draw."}
+MOVE_TRIES = 2           # a failed drawing is tried once more, from the park pose, before the game stops
 
 
 def parse_args(args):
@@ -69,19 +70,38 @@ def player_cell(state):
             return None
 
 
+def draw_with_retry(play_move, moveit2, logger, board, cell):
+    """play_move(), tried again from the park pose if a move fails. True if the camera read the mark.
+
+    A failed plan near the edge of the arm's reach often works the second time,
+    starting from a different arm pose. draw_path has already lifted the pen,
+    and the failed drawing left no ink (gazebo.Ink), so the mark is drawn again
+    from the start. Raises the RuntimeError if the last try fails too.
+    """
+    for attempt in range(1, MOVE_TRIES + 1):
+        try:
+            return play_move(moveit2, logger, board, cell)
+        except RuntimeError as error:
+            if attempt == MOVE_TRIES:
+                raise
+            logger.warn(f"Drawing in cell {cell} failed ({error}). Parking and trying again.")
+            motion.park(moveit2, logger)
+    return False
+
+
 def take_turn(moveit2, logger, board, state, mark, strategy):
     """pick and draw one move. the new board, or none if they quit."""
     if mark == PLAYER:
         cell = player_cell(state)
         if cell is None:
             return None
-        read = player_move.play_move(moveit2, logger, board, cell)
+        read = draw_with_retry(player_move.play_move, moveit2, logger, board, cell)
     else:
         cell = robot_cell(strategy, state)
         if cell is None:
             return None
         logger.info(f"The robot plays cell {cell}.")
-        read = robot_move.play_move(moveit2, logger, board, cell)
+        read = draw_with_retry(robot_move.play_move, moveit2, logger, board, cell)
     expected = referee.place(state, cell, mark)
     # trust the move we just made over the camera. a mismatch is almost always an ink
     # strip that didn't spawn, and that shouldn't end the game

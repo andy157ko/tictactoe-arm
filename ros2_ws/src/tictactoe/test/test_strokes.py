@@ -105,3 +105,19 @@ def test_x_strokes_start_near_the_arm():
     assert math.hypot(*a0) < math.hypot(*a1)
     assert math.hypot(*b0) < math.hypot(*b1)
     assert math.hypot(*a0) <= math.hypot(*b0)
+
+
+def test_split_line_makes_equal_pieces():
+    points = strokes.split_line((0.30, 0.0), (0.34, 0.02), pieces=4)
+    assert len(points) == 5
+    assert points[0] == (0.30, 0.0) and points[-1] == pytest.approx((0.34, 0.02))
+    assert points[2] == pytest.approx((0.32, 0.01))
+
+
+def test_split_line_in_one_piece_is_the_line():
+    assert strokes.split_line((0.30, 0.0), (0.34, 0.02), pieces=1) == [(0.30, 0.0), (0.34, 0.02)]
+
+
+def test_split_line_needs_a_piece():
+    with pytest.raises(ValueError):
+        strokes.split_line((0.30, 0.0), (0.34, 0.02), pieces=0)

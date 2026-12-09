@@ -2,6 +2,7 @@
 
 import math
 import re
+import types
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -52,8 +53,24 @@ def test_remove_request():
 
 
 def test_clear_removes_marks_and_ink(monkeypatch):
-    monkeypatch.setattr(place_mark.gazebo, "marks_in_world", lambda: ["ttt_ink_0_0", "ttt_mark_4"])
-    assert place_mark.models_to_clear() == ["ttt_ink_0_0", "ttt_mark_4"]
+    monkeypatch.setattr(place_mark.gazebo, "marks_in_world", lambda: ["ttt_ink_0", "ttt_mark_4"])
+    assert place_mark.models_to_clear() == ["ttt_ink_0", "ttt_mark_4"]
+
+
+def test_clear_command_removes_models_and_previews(monkeypatch):
+    calls = []
+    monkeypatch.setattr(place_mark, "remove_ros_args", lambda argv: ["place_mark", "clear"])
+    monkeypatch.setattr(place_mark.rclpy, "init", lambda: None)
+    monkeypatch.setattr(place_mark, "Node", lambda name: types.SimpleNamespace(
+        get_logger=lambda: types.SimpleNamespace(info=print, error=print), destroy_node=lambda: None))
+    monkeypatch.setattr(place_mark.rclpy, "try_shutdown", lambda: None)
+    monkeypatch.setattr(place_mark.gazebo, "marks_in_world", lambda: ["ttt_ink_0"])
+    monkeypatch.setattr(place_mark.gazebo, "remove_model", lambda name: calls.append(("remove", name)))
+    monkeypatch.setattr(place_mark.gazebo, "clear_previews", lambda: calls.append("previews"))
+    with pytest.raises(SystemExit) as stop:
+        place_mark.main()
+    assert stop.value.code == 0
+    assert calls == [("remove", "ttt_ink_0"), "previews"]
 
 
 def test_clear_falls_back_to_the_nine_marks(monkeypatch):

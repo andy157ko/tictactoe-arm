@@ -100,6 +100,7 @@ def main():
         if moves is None:
             for name in models_to_clear():
                 gazebo.remove_model(name)
+            gazebo.clear_previews()      # the ink shown in the window while the arm drew
             logger.info("Removed every mark from the board.")
         else:
             board_x, board_y, board_yaw = board_truth_pose(node)

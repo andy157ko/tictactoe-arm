@@ -2,9 +2,13 @@
 
 The board is placed so that every X lies in a ring around the arm's base
 (world.REACH_MIN_RADIUS to REACH_MAX_RADIUS, within REACH_MAX_ANGLE of straight
-ahead). This test visits points across that ring: for each, it moves the marker
-tip above the point, presses down, and lifts, then prints a map of which points
-worked. If any point fails, shrink the REACH_* limits in world.py.
+ahead). This test draws a real X (two straight pen-down strokes, as
+motion.draw_x does in a game) at points across that ring, then prints a map of
+which worked. Each X is turned so one stroke runs straight out from the base:
+the hardest way round, and its far end touches the ring's edge.
+Pressing the pen down at a point is not enough: a straight stroke near the edge
+of the arm's reach can fail even where pen-down works. If any X fails, shrink
+the REACH_* limits in world.py.
 
     ros2 run tictactoe reach_test
 """
@@ -17,25 +21,31 @@ import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
-from tictactoe.motion import (
-    PEN_UP_Z, make_moveit2, move_tip_to, pen_down_at, pen_up_at, wait_for_moveit,
-)
-from tictactoe.world import REACH_MAX_ANGLE, REACH_MAX_RADIUS, REACH_MIN_RADIUS
+from tictactoe.motion import PEN_UP_Z, draw_x, make_moveit2, move_tip_to, wait_for_moveit
+from tictactoe.world import REACH_MAX_ANGLE, REACH_MAX_RADIUS, REACH_MIN_RADIUS, X_HALF_SIZE
 
 RING_STEPS = 5
-# Radii from the inner to the outer edge of the ring, and angles from left (+y) to right (-y)
-TEST_RADII = [REACH_MIN_RADIUS + i * (REACH_MAX_RADIUS - REACH_MIN_RADIUS) / (RING_STEPS - 1)
-              for i in range(RING_STEPS)]
+X_REACH = math.sqrt(2) * X_HALF_SIZE       # how far an X's stroke ends are from its center
+# X centers from the inner to the outer edge of the ring (so the stroke ends touch the edges),
+# and angles from left (+y) to right (-y)
+INNER, OUTER = REACH_MIN_RADIUS + X_REACH, REACH_MAX_RADIUS - X_REACH
+TEST_RADII = [INNER + i * (OUTER - INNER) / (RING_STEPS - 1) for i in range(RING_STEPS)]
 TEST_ANGLES = [REACH_MAX_ANGLE - i * 2 * REACH_MAX_ANGLE / (RING_STEPS - 1) for i in range(RING_STEPS)]
 READY_TIP = (0.30, 0.0, PEN_UP_Z + 0.10)          # tip above the middle of the board area
 
 
+def x_axes(x, y):
+    """The board axes (far, left) that turn an X at (x, y) so one stroke points straight out from the base."""
+    angle = math.atan2(y, x) - math.pi / 4      # an X's diagonal is 45 degrees from the board's axes
+    far = (math.cos(angle), math.sin(angle))
+    left = (-math.sin(angle), math.cos(angle))
+    return far, left
+
+
 def try_point(moveit2, logger, x, y):
-    """Move above (x, y), press down, and lift. True if every move planned and finished."""
+    """Draw an X centered at (x, y), as in a game. True if every move planned and finished."""
     try:
-        move_tip_to(moveit2, logger, (x, y, PEN_UP_Z), cartesian=False)
-        pen_down_at(moveit2, logger, x, y)
-        pen_up_at(moveit2, logger, x, y)
+        draw_x(moveit2, logger, (x, y), x_axes(x, y))
         return True
     except RuntimeError as error:   # planning or execution failed at this point
         logger.warn(f"({x:.2f}, {y:.2f}) failed: {error}")
@@ -45,7 +55,7 @@ def try_point(moveit2, logger, x, y):
 def print_map(results):
     """Print the results as a grid: rows are radii (farthest at the top), columns are angles (left to right)."""
     header = "  radius \\ angle " + " ".join(f"{math.degrees(a):+6.1f}" for a in TEST_ANGLES)
-    lines = ["", "Reach map (ok = pen down worked, -- = failed):", header]
+    lines = ["", "Reach map: X centers (ok = the X was drawn, -- = failed):", header]
     # One row per radius, farthest first, like looking at the table from behind the arm
     for radius in reversed(TEST_RADII):
         cells = " ".join("   ok " if results[(radius, a)] else "   -- " for a in TEST_ANGLES)
@@ -76,6 +86,8 @@ def main():
                 results[(radius, angle)] = try_point(moveit2, logger, x, y)
         move_tip_to(moveit2, logger, READY_TIP, cartesian=False)
         print_map(results)
+        if not all(results.values()):
+            exit_code = 1
     except Exception as error:   # e.g. MoveIt not running or the ready pose unreachable
         logger.error(f"Aborting: {error}")
         exit_code = 1

@@ -30,8 +30,11 @@ def parse_args(args):
 def play_move(moveit2, logger, board, cell):
     """draw an x, park, wait for the camera. true if it read the x."""
     axes = strokes.board_axes(board.cells)
-    motion.draw_x(moveit2, logger, board.cell_center(cell), axes, Ink(ROBOT_MARK, cell, logger).segment)
+    ink = Ink(ROBOT_MARK, cell, logger)
+    motion.draw_x(moveit2, logger, board.cell_center(cell), axes, ink.segment)
     motion.park(moveit2, logger)
+    # The ink goes on in one piece once the arm is out of the way (see gazebo.Ink)
+    ink.lay()
     return board.wait_for_mark(cell, ROBOT_MARK)
 
 

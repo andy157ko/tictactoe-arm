@@ -146,3 +146,58 @@ def test_a_broken_minimax_is_not_hidden(monkeypatch):
     monkeypatch.setattr(play_game.importlib, "import_module", broken)
     with pytest.raises(ModuleNotFoundError):
         play_game.load_strategy()
+
+
+class Parks:
+    """fake motion.park that counts parks."""
+
+    def __init__(self):
+        self.count = 0
+
+    def __call__(self, moveit2, logger):
+        self.count += 1
+
+
+def flaky(failures):
+    """a play_move that fails `failures` times, then draws."""
+    tries = []
+
+    def play_move(moveit2, logger, board, cell):
+        tries.append(cell)
+        if len(tries) <= failures:
+            raise RuntimeError("Planning failed")
+        return True
+    return play_move, tries
+
+
+def test_a_failed_move_is_tried_again_after_parking(monkeypatch):
+    parks = Parks()
+    monkeypatch.setattr(play_game.motion, "park", parks)
+    play_move, tries = flaky(1)
+    assert play_game.draw_with_retry(play_move, None, LOGGER, FakeBoard(), 2) is True
+    assert tries == [2, 2] and parks.count == 1
+
+
+def test_a_move_that_fails_every_time_stops_the_game(monkeypatch):
+    parks = Parks()
+    monkeypatch.setattr(play_game.motion, "park", parks)
+    play_move, tries = flaky(play_game.MOVE_TRIES)
+    with pytest.raises(RuntimeError):
+        play_game.draw_with_retry(play_move, None, LOGGER, FakeBoard(), 2)
+    # one park between tries; main() parks after the last failure
+    assert len(tries) == play_game.MOVE_TRIES and parks.count == play_game.MOVE_TRIES - 1
+
+
+def test_the_game_goes_on_after_a_retried_move(monkeypatch):
+    parks = Parks()
+    monkeypatch.setattr(play_game.motion, "park", parks)
+    play_move, tries = flaky(1)
+
+    def robot(moveit2, logger, board, cell):
+        play_move(moveit2, logger, board, cell)
+        board.state = board.state[:cell] + "X" + board.state[cell + 1:]
+        return True
+    monkeypatch.setattr(play_game.robot_move, "play_move", robot)
+    board = FakeBoard("XX.OO....")
+    assert play_game.play(None, LOGGER, board, "X", lambda state: 2) == "X"
+    assert tries == [2, 2]

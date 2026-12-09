@@ -54,17 +54,20 @@ O_EMISSIVE = "0.0 0.05 0.40 1"
 X_COLOR = "0.90 0.05 0.05 1"
 X_EMISSIVE = "0.40 0.0 0.0 1"
 MARK_COLORS = {"O": (O_COLOR, O_EMISSIVE), "X": (X_COLOR, X_EMISSIVE)}
-INK_MODEL_PREFIX = "ttt_ink_"        # + cell and strip number: the strips of ink the pen leaves as it draws
+INK_MODEL_PREFIX = "ttt_ink_"        # + the cell number: the ink the pen left drawing that cell's mark
 
 # --- Random board placement ----------------------------------------------------
 # The arm's reach is roughly a ring around its base, not a box. In the first reach
 # test, pen-down worked at every point up to 0.49 m from the base (0.43, +-0.23)
-# and failed at 0.53 m and beyond. A board pose is accepted when every X it could
+# and failed at 0.53 m and beyond. But in a game, a straight X stroke out to
+# 0.44 m failed partway (MoveIt planned 81% of it), so the edge was pulled in
+# from 0.47 to 0.42 m. A board pose is accepted when every X it could
 # need lies in the ring REACH_MIN_RADIUS..REACH_MAX_RADIUS and within
 # REACH_MAX_ANGLE of straight ahead, and the whole board is on the table, clear of
-# the arm's mounting plate. Check the ring with `ros2 run tictactoe reach_test`.
+# the arm's mounting plate. Check the ring with `ros2 run tictactoe reach_test`,
+# which draws a real X at points across it.
 REACH_MIN_RADIUS = 0.20
-REACH_MAX_RADIUS = 0.47
+REACH_MAX_RADIUS = 0.42
 REACH_MAX_ANGLE = math.radians(45.0)
 BOARD_YAW_RANGE = (-math.radians(45.0), math.radians(45.0))   # a square repeats every 90 degrees
 TABLE_EDGE_MARGIN = 0.02             # keep the board this far inside the table's edges
@@ -251,26 +254,36 @@ def board_sdf() -> str:
     return _model(BOARD_MODEL, f"<link name='board'>{''.join(parts)}</link>")
 
 
-def ink_model_name(cell: int, strip: int) -> str:
-    """The Gazebo model name of one strip of ink in cell 0-8."""
-    return f"{INK_MODEL_PREFIX}{cell}_{strip}"
+def ink_model_name(cell: int) -> str:
+    """The Gazebo model name of the ink the pen left drawing a mark in cell 0-8."""
+    return f"{INK_MODEL_PREFIX}{cell}"
 
 
-def ink_sdf(mark: str, name: str, length: float) -> str:
-    """The ink one straight pen move leaves, in the color of an "O" or an "X": a strip with round ends.
+def ink_sdf(mark: str, name: str, segments) -> str:
+    """The ink a whole mark leaves, in the color of an "O" or an "X": one strip with round ends per straight pen move.
 
-    In its own frame: origin at the middle of the move on the board surface, x
-    along the move, z up. The round ends (the pen's tip is round) join it to the
-    next strip without a gap, whatever the angle between them.
+    segments: the pen's straight moves, ((x0, y0), (x1, y1)) in base_link. Spawn
+    the model at base_link (0, 0) with no yaw, so each strip lands where the pen
+    went. All the strips are one model, so Gazebo is asked to add one thing per
+    mark: adding a model for every move (about 20 for an O) while the camera was
+    rendering froze Gazebo. The round ends (the pen's tip is round) join the
+    strips without a gap, whatever the angle between them.
     """
     if mark not in MARK_COLORS:
         raise ValueError(f"mark must be 'O' or 'X', not {mark!r}")
+    if not segments:
+        raise ValueError("a mark needs at least one segment of ink")
     color, emissive = MARK_COLORS[mark]
-    center = (0.0, 0.0, MARK_LAYER / 2)
-    parts = [_box("strip", (length, MARK_LINE_WIDTH, MARK_LAYER), center, color, collide=False, emissive=emissive)]
-    # A disc of the line's width at each end of the strip
-    for i, end_x in enumerate((-length / 2, length / 2)):
-        parts.append(_disc(f"end{i}", MARK_LINE_WIDTH / 2, MARK_LAYER, (end_x, 0.0, MARK_LAYER / 2), color, emissive))
+    z = MARK_LAYER / 2
+    parts = []
+    # A strip along each move, and a disc of the line's width at each of its ends
+    for i, ((x0, y0), (x1, y1)) in enumerate(segments):
+        length = math.hypot(x1 - x0, y1 - y0)
+        yaw = math.atan2(y1 - y0, x1 - x0)
+        parts.append(_box(f"strip{i}", (length, MARK_LINE_WIDTH, MARK_LAYER), ((x0 + x1) / 2, (y0 + y1) / 2, z),
+                          color, collide=False, emissive=emissive, yaw=yaw))
+        for j, (end_x, end_y) in enumerate(((x0, y0), (x1, y1))):
+            parts.append(_disc(f"end{i}_{j}", MARK_LINE_WIDTH / 2, MARK_LAYER, (end_x, end_y, z), color, emissive))
     return _model(name, f"<link name='ink'>{''.join(parts)}</link>")
 
 

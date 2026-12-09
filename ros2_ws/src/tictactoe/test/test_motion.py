@@ -97,32 +97,53 @@ def test_draw_x_moves():
     moveit2, inked = FakeMoveIt(), []
     motion.draw_x(moveit2, LOGGER, CENTER, SQUARE_AXES, on_segment=lambda start, end: inked.append((start, end)))
     moves = moveit2.moves
-    assert len(moves) == 8
-    for stroke_moves in (moves[:4], moves[4:]):
-        above, down, along, up = stroke_moves
+    pieces = motion.strokes.X_STROKE_PIECES
+    per_stroke = pieces + 3                  # above, down, the pieces, up
+    assert len(moves) == 2 * per_stroke
+    ends = []
+    for stroke_moves in (moves[:per_stroke], moves[per_stroke:]):
+        above, down, *along, up = stroke_moves
         assert above[2:] == (pytest.approx(motion.PEN_UP_Z), False)
         assert down[:2] == pytest.approx(above[:2]) and down[2:] == (pytest.approx(motion.PEN_DOWN_Z), True)
-        assert along[2:] == (pytest.approx(motion.PEN_DOWN_Z), True)
-        assert up[:2] == pytest.approx(along[:2]) and up[2:] == (pytest.approx(motion.PEN_UP_Z), True)
-    ends = sorted([moves[1][:2], moves[2][:2], moves[5][:2], moves[6][:2]])
+        assert all(move[2:] == (pytest.approx(motion.PEN_DOWN_Z), True) for move in along)
+        assert up[:2] == pytest.approx(along[-1][:2]) and up[2:] == (pytest.approx(motion.PEN_UP_Z), True)
+        # the pieces are equal steps along one straight line
+        path = [down[:2]] + [move[:2] for move in along]
+        steps = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:])]
+        assert all(step == pytest.approx(steps[0]) for step in steps)
+        ends += [path[0], path[-1]]
     half = world.X_HALF_SIZE
     expected = sorted((CENTER[0] + sx * half, CENTER[1] + sy * half) for sx in (1, -1) for sy in (1, -1))
-    assert ends == pytest.approx(expected)
-    assert inked == [(pytest.approx(moves[1][:2]), pytest.approx(moves[2][:2])),
-                     (pytest.approx(moves[5][:2]), pytest.approx(moves[6][:2]))]
+    # approx can't compare a list of (x, y) pairs, so compare the flat list of numbers
+    assert [v for end in sorted(ends) for v in end] == pytest.approx([v for end in expected for v in end])
+    # ink for every piece, in the order drawn
+    drawn = [move[:2] for move in moves if move[2] == pytest.approx(motion.PEN_DOWN_Z)]
+    expected_ink = [(drawn[i], drawn[i + 1]) for stroke in (0, 1)
+                    for i in range(stroke * (pieces + 1), stroke * (pieces + 1) + pieces)]
+    assert len(inked) == 2 * pieces
+    assert [v for seg in inked for p in seg for v in p] == pytest.approx([v for seg in expected_ink for p in seg for v in p])
 
 
-def test_draw_x_ends_match_the_reachable_stroke_ends():
+def _distance_to_segment(point, a, b):
+    (px, py), (ax, ay), (bx, by) = point, a, b
+    dx, dy = bx - ax, by - ay
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def test_draw_x_stays_on_the_reachable_strokes():
     board_x, board_y, yaw = 0.33, -0.08, 0.4
     cells = [world.cell_center(board_x, board_y, yaw, cell) for cell in range(9)]
     axes = motion.strokes.board_axes(cells)
     checked = world.x_stroke_points(board_x, board_y, yaw)
-    # board placement only checked these points for reach, so the arm shouldn't go anywhere else
+    diagonal = 2 * math.sqrt(2) * world.X_HALF_SIZE
+    # board placement only checked these stroke ends for reach, so the arm should stay on the lines between them
+    strokes_checked = [(p, q) for p in checked for q in checked if abs(math.dist(p, q) - diagonal) < 1e-9]
     for cell in range(9):
         moveit2 = FakeMoveIt()
         motion.draw_x(moveit2, LOGGER, cells[cell], axes)
         for x, y, z, _ in moveit2.moves:
-            assert min(math.hypot(x - px, y - py) for px, py in checked) < 1e-9
+            assert min(_distance_to_segment((x, y), p, q) for p, q in strokes_checked) < 1e-9
 
 
 def test_x_stops_after_a_failed_stroke():

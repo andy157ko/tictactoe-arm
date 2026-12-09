@@ -9,6 +9,7 @@ look round.
 import math
 
 CIRCLE_SEGMENTS = 20         # straight moves in one O: about 5 mm each for a 17 mm radius
+X_STROKE_PIECES = 4          # straight moves in one X stroke: about 13 mm each, so the ink grows along it
 
 
 def circle_points(center_xy, radius, segments=CIRCLE_SEGMENTS, start_angle=0.0):
@@ -61,3 +62,15 @@ def x_strokes(center_xy, half_size, far, left):
         diagonals.append(ends)
     diagonals.sort(key=lambda stroke: math.hypot(*stroke[0]))
     return diagonals
+
+
+def split_line(start, end, pieces=X_STROKE_PIECES):
+    """Points from start to end in `pieces` equal straight moves (pieces + 1 points, start and end included).
+
+    The arm draws the same line either way; splitting it only lets the ink be
+    shown after each piece, so it grows along the stroke as the pen moves.
+    """
+    if pieces < 1:
+        raise ValueError("a line needs at least 1 piece")
+    (x0, y0), (x1, y1) = start, end
+    return [(x0 + (x1 - x0) * i / pieces, y0 + (y1 - y0) * i / pieces) for i in range(pieces + 1)]

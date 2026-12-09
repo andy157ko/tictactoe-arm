@@ -135,8 +135,9 @@ def draw_o(moveit2, logger, center_xy, on_segment=None):
 def draw_x(moveit2, logger, center_xy, axes, on_segment=None):
     """draw an x on a cell. axes come from strokes.board_axes()."""
     # two seperate strokes, so the pen comes up between the diagonals
-    for stroke in strokes.x_strokes(center_xy, X_HALF_SIZE, *axes):
-        draw_path(moveit2, logger, stroke, on_segment)
+    for start, end in strokes.x_strokes(center_xy, X_HALF_SIZE, *axes):
+        # the same straight line, in a few pieces, so the ink shows up along it as the pen goes
+        draw_path(moveit2, logger, strokes.split_line(start, end), on_segment)
 
 
 def park(moveit2, logger):
